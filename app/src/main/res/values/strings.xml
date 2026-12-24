@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AI Studio</string>
+    <string name="notif_channel_name">会话保活服务</string>
+    <string name="notif_channel_desc">保持 Google AI Studio 长流式输出与后台连接不断开</string>
+    <string name="download_channel_name">文件下载</string>
+    <string name="download_channel_desc">显示从 AI Studio 导出的文件下载进度与结果</string>
+    <string name="notif_action_back">回到界面</string>
+    <string name="notif_action_refresh">刷新页面</string>
+    <string name="notif_action_stop">停止保活</string>
+</resources>

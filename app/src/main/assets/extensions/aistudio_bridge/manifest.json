@@ -1,0 +1,41 @@
+{
+  "manifest_version": 2,
+  "name": "AI Studio Mobile Bridge",
+  "version": "1.0.0",
+  "description": "Mobile CSS ergonomics, theme sync, voice text input, and blob download bridge for Google AI Studio (no translation).",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "aistudio-bridge@aistudio.client"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "geckoViewAddons",
+    "tabs",
+    "https://aistudio.google.com/*"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://aistudio.google.com/*"
+      ],
+      "exclude_matches": [
+        "https://accounts.google.com/*",
+        "https://myaccount.google.com/*",
+        "https://gds.google.com/*",
+        "https://accounts.youtube.com/*",
+        "https://consent.google.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_dark">#0B0E14</color>
+    <color name="surface_dark">#141923</color>
+    <color name="surface_card">#1B2230</color>
+    <color name="accent_indigo">#6384FF</color>
+    <color name="accent_sky">#7DD3FC</color>
+    <color name="text_primary">#F2F5FA</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="divider_dark">#2A3342</color>
+    <color name="danger_red">#F87171</color>
+    <color name="success_green">#4ADE80</color>
+</resources>

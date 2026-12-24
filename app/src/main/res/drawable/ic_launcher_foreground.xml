@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 主四芒星（Gemini / AI Studio 灵感） -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M51,25 C52.2,40.5 60.5,48.8 76,50 C60.5,51.2 52.2,59.5 51,75 C49.8,59.5 41.5,51.2 26,50 C41.5,48.8 49.8,40.5 51,25 Z" />
+    <!-- 右上角副星（冰蓝星辉） -->
+    <path
+        android:fillColor="#7DD3FC"
+        android:pathData="M73,26 C73.6,32.2 76.8,35.4 83,36 C76.8,36.6 73.6,39.8 73,46 C72.4,39.8 69.2,36.6 63,36 C69.2,35.4 72.4,32.2 73,26 Z" />
+    <!-- 左下微光节点 -->
+    <path
+        android:fillColor="#8AB4F8"
+        android:fillAlpha="0.85"
+        android:pathData="M34,67 C34.3,70.2 35.8,71.7 39,72 C35.8,72.3 34.3,73.8 34,77 C33.7,73.8 32.2,72.3 29,72 C32.2,71.7 33.7,70.2 34,67 Z" />
+</vector>
