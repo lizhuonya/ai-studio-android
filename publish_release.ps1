@@ -67,8 +67,14 @@ function Invoke-Native {
         [switch]$AllowFail
     )
     Write-Info ("执行: `"{0}`" {1}" -f $FilePath, ($Arguments -join " "))
-    $output = & $FilePath @Arguments 2>&1
-    $code = $LASTEXITCODE
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $output = & $FilePath @Arguments 2>&1
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
     if ($output) {
         $output | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
     }
