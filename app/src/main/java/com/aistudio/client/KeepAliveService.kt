@@ -218,28 +218,43 @@ class KeepAliveService : Service() {
         @Volatile
         var isRunning: Boolean = false
 
+        @Volatile
+        private var lastSentStatus: String = ""
+
         fun start(context: Context, status: String = DEFAULT_STATUS) {
+            lastSentStatus = status
             val intent = Intent(context, KeepAliveService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_STATUS, status)
             }
-            ContextCompat.startForegroundService(context, intent)
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (_: RuntimeException) {
+            }
         }
 
         fun updateStatus(context: Context, status: String) {
-            if (!isRunning) return
+            if (!isRunning || status.isBlank() || status == lastSentStatus) return
+            lastSentStatus = status
             val intent = Intent(context, KeepAliveService::class.java).apply {
                 action = ACTION_UPDATE
                 putExtra(EXTRA_STATUS, status)
             }
-            context.startService(intent)
+            try {
+                context.startService(intent)
+            } catch (_: RuntimeException) {
+            }
         }
 
         fun stop(context: Context) {
+            lastSentStatus = ""
             val intent = Intent(context, KeepAliveService::class.java).apply {
                 action = ACTION_STOP
             }
-            context.startService(intent)
+            try {
+                context.startService(intent)
+            } catch (_: RuntimeException) {
+            }
             context.sendBroadcast(Intent(ACTION_STOPPED).setPackage(context.packageName))
         }
     }

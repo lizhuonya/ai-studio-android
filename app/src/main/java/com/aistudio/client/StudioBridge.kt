@@ -75,10 +75,12 @@ class StudioBridge(
     private fun connectPort(extension: WebExtension, onReady: (() -> Unit)?) {
         try {
             extension.setMessageDelegate(messageDelegate, NATIVE_APP_NAME)
+            statusSummary = "适配桥接已就绪"
         } catch (t: Throwable) {
+            installed = false
+            statusSummary = "适配桥接注册失败"
             Log.e(TAG, "setMessageDelegate failed", t)
         }
-        statusSummary = "适配桥接已就绪"
         onReady?.let { mainHandler.post(it) }
     }
 

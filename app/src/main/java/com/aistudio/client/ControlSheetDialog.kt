@@ -80,17 +80,17 @@ class ControlSheetDialog(
         d.setContentView(b.root)
         d.setCanceledOnTouchOutside(true)
 
-        configureBehavior(d, b)
+        configureBehavior(d)
         bindStaticListeners(b)
         refreshAll()
 
         d.setOnShowListener {
-            configureBehavior(d, b)
+            configureBehavior(d)
         }
         d.show()
     }
 
-    private fun configureBehavior(d: BottomSheetDialog, b: DialogControlSheetBinding) {
+    private fun configureBehavior(d: BottomSheetDialog) {
         val sheet = d.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet) ?: return
         val lp = sheet.layoutParams
         lp.height = ViewGroup.LayoutParams.WRAP_CONTENT

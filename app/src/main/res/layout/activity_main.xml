@@ -35,4 +35,65 @@
         android:scaleType="fitCenter"
         android:src="@drawable/ic_notification" />
 
+    <!-- OAuth / window.open 独立临时弹窗容器（保留 window.opener 通信） -->
+    <LinearLayout
+        android:id="@+id/popupContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/bg_dark"
+        android:clickable="true"
+        android:elevation="12dp"
+        android:focusable="true"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/popupHeader"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:background="#141923"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="14dp"
+            android:paddingEnd="8dp">
+
+            <TextView
+                android:id="@+id/popupTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="安全验证窗口"
+                android:textColor="#F2F5FA"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btnClosePopup"
+                style="?attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:minWidth="56dp"
+                android:text="关闭"
+                android:textColor="#7DD3FC"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <ProgressBar
+            android:id="@+id/popupProgressBar"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="2dp"
+            android:max="100"
+            android:progressBackgroundTint="@android:color/transparent"
+            android:progressTint="@color/accent_sky"
+            android:visibility="gone" />
+
+        <org.mozilla.geckoview.GeckoView
+            android:id="@+id/popupGeckoView"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+    </LinearLayout>
+
 </FrameLayout>

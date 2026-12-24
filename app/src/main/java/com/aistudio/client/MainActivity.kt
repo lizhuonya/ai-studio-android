@@ -59,16 +59,31 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: AppPrefs
     private lateinit var geckoSession: GeckoSession
+    private var popupSession: GeckoSession? = null
+    private var popupCanGoBack: Boolean = false
+    private var sessionNeedsRecovery: Boolean = false
     private lateinit var studioBridge: StudioBridge
     private lateinit var voiceInputHelper: VoiceInputHelper
 
     private var currentUrl: String = AppPrefs.DEFAULT_URL
     private var canGoBackState: Boolean = false
     private var lastBackPressTime: Long = 0L
-    private var pendingPermissionCallback: GeckoSession.PermissionDelegate.Callback? = null
-    private var pendingMediaCallback: GeckoSession.PermissionDelegate.MediaCallback? = null
-    private var pendingMediaVideo: GeckoSession.PermissionDelegate.MediaSource? = null
-    private var pendingMediaAudio: GeckoSession.PermissionDelegate.MediaSource? = null
+    private data class PendingAndroidPerm(
+        val permissions: Array<String>,
+        val callback: GeckoSession.PermissionDelegate.Callback
+    )
+
+    private data class PendingMediaPerm(
+        val needed: Array<String>,
+        val video: GeckoSession.PermissionDelegate.MediaSource?,
+        val audio: GeckoSession.PermissionDelegate.MediaSource?,
+        val callback: GeckoSession.PermissionDelegate.MediaCallback
+    )
+
+    private val androidPermQueue = ArrayDeque<PendingAndroidPerm>()
+    private var activeAndroidPerm: PendingAndroidPerm? = null
+    private val mediaPermQueue = ArrayDeque<PendingMediaPerm>()
+    private var activeMediaPerm: PendingMediaPerm? = null
     private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
     private var pendingFileResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
     private var pendingVoiceAudioCallback: (() -> Unit)? = null
@@ -104,31 +119,60 @@ class MainActivity : AppCompatActivity() {
 
     private val runtimePermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-            val allGranted = result.values.all { it }
-            val cb = pendingPermissionCallback
-            pendingPermissionCallback = null
-            if (allGranted) cb?.grant() else cb?.reject()
+            val current = activeAndroidPerm
+            activeAndroidPerm = null
+            if (current != null) {
+                val allGranted = result.values.all { it }
+                if (allGranted) current.callback.grant() else current.callback.reject()
+            }
+            dispatchNextAndroidPerm()
         }
 
     private val mediaPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-            val videoGranted = result[Manifest.permission.CAMERA] ?: false
-            val audioGranted = result[Manifest.permission.RECORD_AUDIO] ?: false
-            val cb = pendingMediaCallback
-            val video = pendingMediaVideo
-            val audio = pendingMediaAudio
-            pendingMediaCallback = null
-            pendingMediaVideo = null
-            pendingMediaAudio = null
-            if (cb == null) return@registerForActivityResult
-            val selectedVideo = if (videoGranted) video else null
-            val selectedAudio = if (audioGranted) audio else null
-            if (selectedVideo != null || selectedAudio != null) {
-                cb.grant(selectedVideo, selectedAudio)
-            } else {
-                cb.reject()
+            val current = activeMediaPerm
+            activeMediaPerm = null
+            if (current != null) {
+                val videoGranted = result[Manifest.permission.CAMERA] ?: false
+                val audioGranted = result[Manifest.permission.RECORD_AUDIO] ?: false
+                val selectedVideo = if (videoGranted) current.video else null
+                val selectedAudio = if (audioGranted) current.audio else null
+                if (selectedVideo != null || selectedAudio != null) {
+                    current.callback.grant(selectedVideo, selectedAudio)
+                } else {
+                    current.callback.reject()
+                }
             }
+            dispatchNextMediaPerm()
         }
+
+    private fun dispatchNextAndroidPerm() {
+        if (activeAndroidPerm != null) return
+        val next = androidPermQueue.removeFirstOrNull() ?: return
+        activeAndroidPerm = next
+        try {
+            runtimePermissionLauncher.launch(next.permissions)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "runtimePermissionLauncher failed: ${e.message}")
+            activeAndroidPerm = null
+            next.callback.reject()
+            dispatchNextAndroidPerm()
+        }
+    }
+
+    private fun dispatchNextMediaPerm() {
+        if (activeMediaPerm != null) return
+        val next = mediaPermQueue.removeFirstOrNull() ?: return
+        activeMediaPerm = next
+        try {
+            mediaPermissionLauncher.launch(next.needed)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "mediaPermissionLauncher failed: ${e.message}")
+            activeMediaPerm = null
+            next.callback.reject()
+            dispatchNextMediaPerm()
+        }
+    }
 
     private val voiceAudioPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -208,11 +252,26 @@ class MainActivity : AppCompatActivity() {
         applyScreenOnFlag()
 
         setupEdgeToEdge()
+        binding.btnClosePopup.setOnClickListener { closePopupSession() }
         setupGeckoSession()
         setupFab()
         setupBackPressed()
         registerKeepAliveReceiver()
-        handleIntent(intent)
+
+        val initialUrl = resolveInitialUrl(intent)
+        currentUrl = initialUrl
+        // 优先等待内置扩展挂载再加载首屏；同时设置 3 秒 Watchdog，确保桥接异常/卡住时绝不阻塞首屏
+        val initialLoadTriggered = java.util.concurrent.atomic.AtomicBoolean(false)
+        val triggerInitialLoad = Runnable {
+            if (!isFinishing && !isDestroyed && initialLoadTriggered.compareAndSet(false, true)) {
+                loadUrl(initialUrl)
+            }
+        }
+        mainHandler.postDelayed(triggerInitialLoad, 3000L)
+        studioBridge.install(sharedRuntime(this)) {
+            mainHandler.removeCallbacks(triggerInitialLoad)
+            triggerInitialLoad.run()
+        }
 
         AppUpdater.cleanupObsoleteCache(this)
         mainHandler.postDelayed({
@@ -232,31 +291,46 @@ class MainActivity : AppCompatActivity() {
         handleIntent(intent)
     }
 
-    private fun handleIntent(intent: Intent?) {
+    private fun resolveInitialUrl(intent: Intent?): String {
         if (intent?.action == Intent.ACTION_VIEW) {
-            val uri = intent.data
-            if (uri != null && isAiStudioUrl(uri.toString())) {
-                loadUrl(uri.toString())
-                return
+            val uri = intent.data?.toString()
+            if (!uri.isNullOrBlank() && isAiStudioUrl(uri)) {
+                return uri
             }
         }
         val saved = prefs.lastUrl
-        loadUrl(if (saved.isNullOrBlank()) AppPrefs.DEFAULT_URL else saved)
+        // 自动清洗旧版本因 contains("aistudio.google.com") 误存的过期 accounts.google.com 登录地址
+        if (isAiStudioUrl(saved)) {
+            return saved
+        }
+        prefs.lastUrl = AppPrefs.DEFAULT_URL
+        return AppPrefs.DEFAULT_URL
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        val target = resolveInitialUrl(intent)
+        loadUrl(target)
     }
 
     private fun setupEdgeToEdge() {
-        ViewCompat.setOnApplyWindowInsetsListener(binding.rootContainer) { _, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.ime() or WindowInsetsCompat.Type.systemBars())
-            binding.rootContainer.updateLayoutParams<ViewGroup.MarginLayoutParams> {
-                bottomMargin = bars.bottom
+        // 仅在 insets 数值真实变化时更新 padding，避免 updateLayoutParams 触发 Insets/Layout 死循环卡死
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootContainer) { view, insets ->
+            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val bottomInset = maxOf(sysBars.bottom, ime.bottom)
+            if (view.paddingLeft != sysBars.left ||
+                view.paddingTop != sysBars.top ||
+                view.paddingRight != sysBars.right ||
+                view.paddingBottom != bottomInset
+            ) {
+                view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomInset)
             }
             insets
         }
     }
 
-    private fun setupGeckoSession() {
-        val runtime = sharedRuntime(this)
-        val settings = GeckoSessionSettings.Builder()
+    private fun buildSessionSettings(): GeckoSessionSettings {
+        return GeckoSessionSettings.Builder()
             .usePrivateMode(false)
             .useTrackingProtection(false)
             .userAgentMode(
@@ -268,7 +342,11 @@ class MainActivity : AppCompatActivity() {
                 else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
             )
             .build()
-        geckoSession = GeckoSession(settings)
+    }
+
+    private fun setupGeckoSession() {
+        val runtime = sharedRuntime(this)
+        geckoSession = GeckoSession(buildSessionSettings())
 
         studioBridge = sharedBridge(applicationContext, prefs).apply {
             onPageStateChanged = { title, url ->
@@ -277,20 +355,37 @@ class MainActivity : AppCompatActivity() {
                 KeepAliveService.updateStatus(this@MainActivity, label)
             }
         }
-        studioBridge.install(runtime)
 
-        geckoSession.navigationDelegate = object : GeckoSession.NavigationDelegate {
+        attachSessionDelegates(geckoSession, isPopup = false)
+
+        geckoSession.open(runtime)
+        geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+        geckoSession.setActive(true)
+        runtime.webExtensionController.setTabActive(geckoSession, true)
+        binding.geckoView.setSession(geckoSession)
+    }
+
+    private fun attachSessionDelegates(targetSession: GeckoSession, isPopup: Boolean) {
+        targetSession.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
                 session: GeckoSession,
                 url: String?,
                 perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
                 hasUserGesture: Boolean
             ) {
-                if (!url.isNullOrBlank()) {
-                    currentUrl = url
-                    if (url.contains("aistudio.google.com", ignoreCase = true)) {
-                        prefs.lastUrl = url
+                if (url.isNullOrBlank()) return
+                if (isPopup) {
+                    runOnUiThread {
+                        val host = try { Uri.parse(url).host.orEmpty() } catch (_: Exception) { "" }
+                        if (host.isNotBlank()) {
+                            binding.popupTitle.text = host
+                        }
                     }
+                    return
+                }
+                currentUrl = url
+                if (isAiStudioUrl(url)) {
+                    prefs.lastUrl = url
                 }
             }
 
@@ -299,10 +394,24 @@ class MainActivity : AppCompatActivity() {
                 request: GeckoSession.NavigationDelegate.LoadRequest
             ): GeckoResult<AllowOrDeny> {
                 val uri = request.uri
-                if (isAllowedInternalUrl(uri)) {
+                val lower = uri.lowercase(Locale.ROOT)
+                // 明确拒绝 javascript: 伪协议导航，缩小注入面
+                if (lower.startsWith("javascript:")) {
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                // 放行 http/https/about:blank/blob/data，避免误拦 Google 登录子域名、国家域、reCAPTCHA 或 iframe
+                if (lower.startsWith("http://") ||
+                    lower.startsWith("https://") ||
+                    lower == "about:blank" ||
+                    lower.startsWith("about:blank#") ||
+                    lower.startsWith("about:blank?") ||
+                    lower.startsWith("blob:") ||
+                    lower.startsWith("data:")
+                ) {
                     return GeckoResult.fromValue(AllowOrDeny.ALLOW)
                 }
-                if (!request.isRedirect && isHttpUrl(uri)) {
+                // 仅将 intent:/mailto:/tel: 等非网页协议交由系统处理
+                if (!request.isRedirect && request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT) {
                     openExternal(uri)
                     return GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
@@ -313,18 +422,29 @@ class MainActivity : AppCompatActivity() {
                 session: GeckoSession,
                 uri: String
             ): GeckoResult<GeckoSession> {
-                if (uri.isNotBlank()) {
-                    if (isAllowedInternalUrl(uri)) {
-                        session.loadUri(uri)
-                    } else if (isHttpUrl(uri)) {
-                        openExternal(uri)
-                    }
+                val trimmed = uri.trim()
+                val lower = trimmed.lowercase(Locale.ROOT)
+                // 非网页协议（intent:/mailto:/tel:）交由系统处理，不创建空弹窗
+                if (trimmed.isNotEmpty() &&
+                    !isHttpUrl(trimmed) &&
+                    !lower.startsWith("about:") &&
+                    !lower.startsWith("blob:") &&
+                    !lower.startsWith("data:")
+                ) {
+                    openExternal(trimmed)
+                    return GeckoResult.fromValue(null)
                 }
-                return GeckoResult.fromValue(null)
+                // 所有网页/OAuth/about:blank 弹窗默认留在独立临时 GeckoSession，完整保留 window.opener 与关闭回调
+                val newPopup = createPopupSession(trimmed)
+                return GeckoResult.fromValue(newPopup)
             }
 
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
-                canGoBackState = canGoBack
+                if (isPopup) {
+                    popupCanGoBack = canGoBack
+                } else {
+                    canGoBackState = canGoBack
+                }
             }
 
             override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {}
@@ -334,50 +454,100 @@ class MainActivity : AppCompatActivity() {
                 uri: String?,
                 error: WebRequestError
             ): GeckoResult<String>? {
-                return null
+                val rawUrl = uri.orEmpty()
+                val escapedUrl = escapeHtml(rawUrl)
+                val retryActionHtml = if (isHttpUrl(rawUrl)) {
+                    """<a href="$escapedUrl">重试当前页</a>"""
+                } else {
+                    ""
+                }
+                val html = """
+                    <!doctype html><html><head><meta charset="utf-8"/>
+                    <meta name="viewport" content="width=device-width,initial-scale=1"/>
+                    <style>
+                    body{margin:0;padding:32px 20px;font-family:sans-serif;background:#0B0E14;color:#F2F5FA;text-align:center;}
+                    h2{font-size:18px;margin-bottom:10px;}
+                    p{font-size:13px;color:#94A3B8;word-break:break-all;line-height:1.5;}
+                    a{display:inline-block;margin:12px 6px 0;padding:10px 20px;border-radius:10px;background:#6384FF;color:#fff;text-decoration:none;font-size:14px;}
+                    a.alt{background:#1B2230;border:1px solid #2A3342;}
+                    </style></head><body>
+                    <h2>页面加载失败</h2>
+                    <p>错误码：${error.code}</p>
+                    <p>$escapedUrl</p>
+                    $retryActionHtml
+                    <a class="alt" href="${AppPrefs.DEFAULT_URL}">返回 AI Studio</a>
+                    </body></html>
+                """.trimIndent()
+                val encoded = android.util.Base64.encodeToString(
+                    html.toByteArray(Charsets.UTF_8),
+                    android.util.Base64.NO_WRAP
+                )
+                return GeckoResult.fromValue("data:text/html;charset=utf-8;base64,$encoded")
             }
         }
 
-        geckoSession.progressDelegate = object : GeckoSession.ProgressDelegate {
+        targetSession.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onProgressChange(session: GeckoSession, progress: Int) {
                 runOnUiThread {
+                    val bar = if (isPopup) binding.popupProgressBar else binding.progressBar
                     if (progress in 1..99) {
-                        binding.progressBar.visibility = View.VISIBLE
-                        binding.progressBar.progress = progress
+                        bar.visibility = View.VISIBLE
+                        bar.progress = progress
                     } else {
-                        binding.progressBar.visibility = View.GONE
+                        bar.visibility = View.GONE
                     }
                 }
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 runOnUiThread {
-                    binding.progressBar.visibility = View.GONE
+                    val bar = if (isPopup) binding.popupProgressBar else binding.progressBar
+                    bar.visibility = View.GONE
                 }
             }
         }
 
-        geckoSession.contentDelegate = object : GeckoSession.ContentDelegate {
+        targetSession.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 handleExternalResponse(response)
             }
 
             override fun onCrash(session: GeckoSession) {
-                recoverGeckoSession()
+                if (isPopup) {
+                    closePopupSession()
+                } else {
+                    sessionNeedsRecovery = true
+                    recoverGeckoSession()
+                }
             }
 
             override fun onKill(session: GeckoSession) {
-                recoverGeckoSession()
+                if (isPopup) {
+                    closePopupSession()
+                } else {
+                    sessionNeedsRecovery = true
+                    recoverGeckoSession()
+                }
+            }
+
+            override fun onCloseRequest(session: GeckoSession) {
+                if (isPopup) {
+                    closePopupSession()
+                }
             }
 
             override fun onTitleChange(session: GeckoSession, title: String?) {
-                if (!title.isNullOrBlank()) {
-                    KeepAliveService.updateStatus(this@MainActivity, title.trim())
+                val clean = title?.trim().orEmpty()
+                if (clean.isBlank()) return
+                if (isPopup) {
+                    runOnUiThread { binding.popupTitle.text = clean }
+                } else {
+                    KeepAliveService.updateStatus(this@MainActivity, clean)
                 }
             }
         }
 
-        geckoSession.promptDelegate = object : GeckoSession.PromptDelegate {
+        targetSession.promptDelegate = object : GeckoSession.PromptDelegate {
             override fun onAlertPrompt(
                 session: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.AlertPrompt
@@ -504,7 +674,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        geckoSession.permissionDelegate = object : GeckoSession.PermissionDelegate {
+        targetSession.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission
+            ): GeckoResult<Int> {
+                return GeckoResult.fromValue(
+                    GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                )
+            }
+
             override fun onAndroidPermissionsRequest(
                 session: GeckoSession,
                 permissions: Array<out String>?,
@@ -522,8 +701,8 @@ class MainActivity : AppCompatActivity() {
                     callback.grant()
                     return
                 }
-                pendingPermissionCallback = callback
-                runtimePermissionLauncher.launch(missing.toTypedArray())
+                androidPermQueue.addLast(PendingAndroidPerm(missing.toTypedArray(), callback))
+                dispatchNextAndroidPerm()
             }
 
             override fun onMediaPermissionRequest(
@@ -550,18 +729,51 @@ class MainActivity : AppCompatActivity() {
                     callback.grant(videoSource, audioSource)
                     return
                 }
-                pendingMediaCallback = callback
-                pendingMediaVideo = videoSource
-                pendingMediaAudio = audioSource
-                mediaPermissionLauncher.launch(needed.toTypedArray())
+                mediaPermQueue.addLast(PendingMediaPerm(needed.toTypedArray(), videoSource, audioSource, callback))
+                dispatchNextMediaPerm()
             }
         }
+    }
 
-        geckoSession.open(runtime)
-        geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
-        geckoSession.setActive(true)
-        runtime.webExtensionController.setTabActive(geckoSession, true)
-        binding.geckoView.setSession(geckoSession)
+    private fun createPopupSession(initialUri: String): GeckoSession {
+        // 若已有旧弹窗先关闭，防止内存泄漏
+        closePopupSession()
+        // 注意：onNewSession 返回的新 GeckoSession 严禁提前调用 open(runtime)，由 GeckoView 内部负责绑定 opener 并打开
+        val popup = GeckoSession(buildSessionSettings())
+        popupSession = popup
+        popupCanGoBack = false
+        attachSessionDelegates(popup, isPopup = true)
+        popup.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+        popup.setActive(true)
+        runOnUiThread {
+            val host = try { Uri.parse(initialUri).host.orEmpty() } catch (_: Exception) { "" }
+            binding.popupTitle.text = host.ifBlank { "安全验证窗口" }
+            binding.popupProgressBar.visibility = View.GONE
+            binding.popupContainer.visibility = View.VISIBLE
+            binding.popupGeckoView.setSession(popup)
+        }
+        return popup
+    }
+
+    private fun closePopupSession() {
+        val old = popupSession ?: return
+        popupSession = null
+        popupCanGoBack = false
+        runOnUiThread {
+            binding.popupContainer.visibility = View.GONE
+            binding.popupProgressBar.visibility = View.GONE
+            try {
+                binding.popupGeckoView.releaseSession()
+            } catch (_: Throwable) {
+            }
+            try {
+                old.close()
+            } catch (_: Throwable) {
+            }
+            if (::geckoSession.isInitialized && geckoSession.isOpen) {
+                geckoSession.setActive(true)
+            }
+        }
     }
 
     private var recoverTimestamps = mutableListOf<Long>()
@@ -596,7 +808,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleExternalResponse(response: WebResponse) {
         val uri = response.uri
-        val headers = response.headers ?: emptyMap()
+        val headers = response.headers
         val contentType = headers.entries.firstOrNull {
             it.key.equals("Content-Type", ignoreCase = true)
         }?.value
@@ -703,8 +915,8 @@ class MainActivity : AppCompatActivity() {
                     }
                     true
                 }
+                else -> false
             }
-            false
         }
         fab.setOnClickListener {
             if (!fabLongPressed) {
@@ -855,6 +1067,15 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackPressed() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                val activePopup = popupSession
+                if (activePopup != null) {
+                    if (popupCanGoBack) {
+                        activePopup.goBack()
+                    } else {
+                        closePopupSession()
+                    }
+                    return
+                }
                 if (canGoBackState) {
                     geckoSession.goBack()
                     return
@@ -961,36 +1182,57 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun escapeHtml(raw: String): String {
+        return raw
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&#39;")
+    }
+
     private fun isHttpUrl(uri: String): Boolean {
         val lower = uri.lowercase(Locale.ROOT)
         return lower.startsWith("http://") || lower.startsWith("https://")
     }
 
     private fun isAiStudioUrl(uri: String): Boolean {
-        return uri.contains("aistudio.google.com", ignoreCase = true)
-    }
-
-    private fun isAllowedInternalUrl(uri: String): Boolean {
-        val lower = uri.lowercase(Locale.ROOT)
-        if (lower.startsWith("about:") || lower.startsWith("blob:") || lower.startsWith("data:")) {
-            return true
-        }
-        val host = try {
-            Uri.parse(uri).host?.lowercase(Locale.ROOT) ?: return false
+        val parsed = try {
+            Uri.parse(uri)
         } catch (_: Exception) {
             return false
         }
-        return ALLOWED_HOSTS.any { host == it || host.endsWith(".$it") }
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return false
+        val host = parsed.host?.lowercase(Locale.ROOT) ?: return false
+        return scheme == "https" && host == "aistudio.google.com"
     }
 
     override fun onResume() {
         super.onResume()
-        geckoSession.setActive(true)
+        if (::geckoSession.isInitialized) {
+            if (!geckoSession.isOpen || sessionNeedsRecovery) {
+                sessionNeedsRecovery = false
+                recoverGeckoSession()
+            } else {
+                geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+                geckoSession.setActive(true)
+                binding.geckoView.requestLayout()
+            }
+        }
+        popupSession?.setActive(true)
         updateFabVisibility()
     }
 
     override fun onPause() {
-        geckoSession.setActive(false)
+        val inLoginFlow = currentUrl.contains("accounts.google", ignoreCase = true) || popupSession != null
+        if (::geckoSession.isInitialized) {
+            if (prefs.keepAliveEnabled || inLoginFlow) {
+                geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+                geckoSession.setActive(true)
+            } else {
+                geckoSession.setActive(false)
+            }
+        }
         super.onPause()
     }
 
@@ -1003,6 +1245,17 @@ class MainActivity : AppCompatActivity() {
         if (::studioBridge.isInitialized) {
             studioBridge.onPageStateChanged = null
         }
+        activeAndroidPerm?.callback?.reject()
+        activeAndroidPerm = null
+        while (androidPermQueue.isNotEmpty()) {
+            androidPermQueue.removeFirst().callback.reject()
+        }
+        activeMediaPerm?.callback?.reject()
+        activeMediaPerm = null
+        while (mediaPermQueue.isNotEmpty()) {
+            mediaPermQueue.removeFirst().callback.reject()
+        }
+        closePopupSession()
         voiceInputHelper.release()
         try {
             binding.geckoView.releaseSession()
@@ -1014,19 +1267,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
-
-        private val ALLOWED_HOSTS = listOf(
-            "aistudio.google.com",
-            "accounts.google.com",
-            "myaccount.google.com",
-            "gds.google.com",
-            "accounts.youtube.com",
-            "consent.google.com",
-            "ssl.gstatic.com",
-            "apis.google.com",
-            "oauth2.googleapis.com",
-            "www.google.com"
-        )
 
         @Volatile
         private var runtimeInstance: GeckoRuntime? = null
