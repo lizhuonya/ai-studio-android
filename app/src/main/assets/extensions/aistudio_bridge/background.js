@@ -134,8 +134,12 @@
           bg: typeof payload.bg === "string" ? payload.bg : "",
           surface: typeof payload.surface === "string" ? payload.surface : "",
           card: typeof payload.card === "string" ? payload.card : "",
+          surfaceHigh: typeof payload.surfaceHigh === "string" ? payload.surfaceHigh : "",
+          surfaceHighest: typeof payload.surfaceHighest === "string" ? payload.surfaceHighest : "",
           border: typeof payload.border === "string" ? payload.border : "",
           accent: typeof payload.accent === "string" ? payload.accent : "",
+          onAccent: typeof payload.onAccent === "string" ? payload.onAccent : "",
+          accentContainer: typeof payload.accentContainer === "string" ? payload.accentContainer : "",
           textPrimary: typeof payload.textPrimary === "string" ? payload.textPrimary : "",
           textSecondary: typeof payload.textSecondary === "string" ? payload.textSecondary : ""
         };

@@ -46,13 +46,12 @@ object AppThemeManager {
     private fun hex(color: Int): String = String.format("#%06X", 0xFFFFFF and color)
 
     private fun starlightPalette(): ThemePalette {
-        val bg = Color.parseColor("#0B0E14")
-        val surface = Color.parseColor("#141923")
-        val card = Color.parseColor("#1B2230")
-        val accent = Color.parseColor("#6384FF")
-        val accentSky = Color.parseColor("#7DD3FC")
-        val stroke = Color.parseColor("#2A3342")
-        val textPrimary = Color.parseColor("#F2F5FA")
+        val bg = Color.parseColor("#0B111E")
+        val surface = Color.parseColor("#121A2B")
+        val card = Color.parseColor("#19243A")
+        val accent = Color.parseColor("#7AA8F8")
+        val stroke = Color.parseColor("#263550")
+        val textPrimary = Color.parseColor("#EEF3FA")
         val textSecondary = Color.parseColor("#94A3B8")
         return ThemePalette(
             id = THEME_STARLIGHT,
@@ -66,25 +65,25 @@ object AppThemeManager {
             pillBg = ColorUtils.setAlphaComponent(card, 0xCC),
             pillSelectedBg = ColorUtils.setAlphaComponent(accent, 0x33),
             accent = accent,
-            onAccent = Color.parseColor("#0B0E14"),
+            onAccent = Color.parseColor("#0B1528"),
             textPrimary = textPrimary,
             textSecondary = textSecondary,
             divider = ColorUtils.setAlphaComponent(stroke, 0x99),
             webBgHex = hex(bg),
             webSurfaceHex = hex(surface),
             webBorderHex = hex(stroke),
-            webAccentHex = hex(accentSky)
+            webAccentHex = hex(accent)
         )
     }
 
     private fun amoledPalette(): ThemePalette {
         val bg = Color.parseColor("#000000")
-        val surface = Color.parseColor("#0A0A0C")
-        val card = Color.parseColor("#121214")
+        val surface = Color.parseColor("#0B0D10")
+        val card = Color.parseColor("#14171D")
         val accent = Color.parseColor("#8AB4F8")
-        val stroke = Color.parseColor("#232327")
-        val textPrimary = Color.parseColor("#F2F2F2")
-        val textSecondary = Color.parseColor("#9A9AA0")
+        val stroke = Color.parseColor("#222730")
+        val textPrimary = Color.parseColor("#F2F5FA")
+        val textSecondary = Color.parseColor("#939CA8")
         return ThemePalette(
             id = THEME_AMOLED,
             displayName = "纯黑省电",
@@ -97,7 +96,7 @@ object AppThemeManager {
             pillBg = ColorUtils.setAlphaComponent(card, 0xCC),
             pillSelectedBg = ColorUtils.setAlphaComponent(accent, 0x2E),
             accent = accent,
-            onAccent = Color.parseColor("#000000"),
+            onAccent = Color.parseColor("#050911"),
             textPrimary = textPrimary,
             textSecondary = textSecondary,
             divider = ColorUtils.setAlphaComponent(stroke, 0x99),
@@ -109,13 +108,13 @@ object AppThemeManager {
     }
 
     private fun lightPalette(): ThemePalette {
-        val bg = Color.parseColor("#F6F7FA")
+        val bg = Color.parseColor("#F5F7FA")
         val surface = Color.parseColor("#FFFFFF")
         val card = Color.parseColor("#FFFFFF")
-        val accent = Color.parseColor("#4F6EF7")
-        val stroke = Color.parseColor("#DDE1EA")
-        val textPrimary = Color.parseColor("#1A1D24")
-        val textSecondary = Color.parseColor("#5B6472")
+        val accent = Color.parseColor("#3B66F5")
+        val stroke = Color.parseColor("#DCE3EE")
+        val textPrimary = Color.parseColor("#18202B")
+        val textSecondary = Color.parseColor("#5B6675")
         return ThemePalette(
             id = THEME_LIGHT,
             displayName = "护眼浅纸",
@@ -125,7 +124,7 @@ object AppThemeManager {
             sheetStroke = stroke,
             cardBg = card,
             cardStroke = stroke,
-            pillBg = ColorUtils.setAlphaComponent(Color.parseColor("#EEF1F7"), 0xFF),
+            pillBg = ColorUtils.setAlphaComponent(Color.parseColor("#EAEFF6"), 0xFF),
             pillSelectedBg = ColorUtils.setAlphaComponent(accent, 0x1F),
             accent = accent,
             onAccent = Color.parseColor("#FFFFFF"),
@@ -143,18 +142,28 @@ object AppThemeManager {
 
     private fun wallpaperPalette(context: Context): ThemePalette {
         if (!supportsWallpaperColor()) return starlightPalette()
-        val accent = ContextCompat.getColor(context, android.R.color.system_accent1_400)
-        val accent2 = ContextCompat.getColor(context, android.R.color.system_accent2_400)
-        val neutral = ContextCompat.getColor(context, android.R.color.system_neutral1_900)
-        val neutral2 = ContextCompat.getColor(context, android.R.color.system_neutral2_900)
+        val rawAccent = try {
+            ContextCompat.getColor(context, android.R.color.system_accent1_300)
+        } catch (_: Exception) {
+            Color.parseColor("#7AA8F8")
+        }
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(rawAccent, hsl)
+        val hue = hsl[0]
+        val accentSat = hsl[1].coerceIn(0.32f, 0.72f)
+        val accentLight = hsl[2].coerceIn(0.64f, 0.78f)
+        val accent = ColorUtils.HSLToColor(floatArrayOf(hue, accentSat, accentLight))
+        val onAccent = ColorUtils.HSLToColor(floatArrayOf(hue, 0.35f, 0.14f))
 
-        val bg = ColorUtils.blendARGB(Color.parseColor("#0B0E14"), neutral, 0.35f)
-        val surface = ColorUtils.blendARGB(Color.parseColor("#141923"), neutral2, 0.30f)
-        val card = ColorUtils.blendARGB(Color.parseColor("#1B2230"), neutral2, 0.22f)
-        val stroke = ColorUtils.blendARGB(Color.parseColor("#2A3342"), neutral, 0.25f)
-        val textPrimary = Color.parseColor("#F2F5FA")
-        val textSecondary = Color.parseColor("#94A3B8")
-        val webAccent = ColorUtils.blendARGB(accent, accent2, 0.35f)
+        val neutralSat = (accentSat * 0.36f).coerceIn(0.14f, 0.28f)
+        val bg = ColorUtils.HSLToColor(floatArrayOf(hue, neutralSat, 0.08f))
+        val surface = ColorUtils.HSLToColor(floatArrayOf(hue, neutralSat, 0.125f))
+        val card = ColorUtils.HSLToColor(floatArrayOf(hue, neutralSat, 0.16f))
+        val stroke = ColorUtils.HSLToColor(floatArrayOf(hue, neutralSat * 1.15f, 0.23f))
+        val pillBg = ColorUtils.HSLToColor(floatArrayOf(hue, neutralSat, 0.175f))
+        val pillSelectedBg = ColorUtils.HSLToColor(floatArrayOf(hue, (accentSat * 0.45f).coerceAtMost(0.38f), 0.26f))
+        val textPrimary = ColorUtils.HSLToColor(floatArrayOf(hue, 0.14f, 0.94f))
+        val textSecondary = ColorUtils.HSLToColor(floatArrayOf(hue, 0.12f, 0.64f))
 
         return ThemePalette(
             id = THEME_WALLPAPER,
@@ -165,17 +174,17 @@ object AppThemeManager {
             sheetStroke = stroke,
             cardBg = card,
             cardStroke = stroke,
-            pillBg = ColorUtils.setAlphaComponent(card, 0xCC),
-            pillSelectedBg = ColorUtils.setAlphaComponent(accent, 0x33),
+            pillBg = pillBg,
+            pillSelectedBg = pillSelectedBg,
             accent = accent,
-            onAccent = Color.parseColor("#0B0E14"),
+            onAccent = onAccent,
             textPrimary = textPrimary,
             textSecondary = textSecondary,
             divider = ColorUtils.setAlphaComponent(stroke, 0x99),
             webBgHex = hex(bg),
             webSurfaceHex = hex(surface),
             webBorderHex = hex(stroke),
-            webAccentHex = hex(webAccent)
+            webAccentHex = hex(accent)
         )
     }
 
@@ -198,14 +207,36 @@ object AppThemeManager {
     }
 
     fun toWebPayload(palette: ThemePalette): JSONObject {
+        val surfaceHighHex = when (palette.id) {
+            THEME_AMOLED -> "#14171D"
+            THEME_LIGHT -> "#EAEFF6"
+            THEME_WALLPAPER -> hex(palette.pillBg)
+            else -> "#19243A"
+        }
+        val surfaceHighestHex = when (palette.id) {
+            THEME_AMOLED -> "#1D222B"
+            THEME_LIGHT -> "#DFE6F0"
+            THEME_WALLPAPER -> hex(palette.pillSelectedBg)
+            else -> "#22304C"
+        }
+        val accentContainerHex = when (palette.id) {
+            THEME_AMOLED -> "#162844"
+            THEME_LIGHT -> "#DCE6FF"
+            THEME_WALLPAPER -> hex(palette.pillSelectedBg)
+            else -> "#1B3156"
+        }
         val json = JSONObject()
         json.put("id", palette.id)
         json.put("isLight", palette.isLight)
         json.put("bg", palette.webBgHex)
         json.put("surface", palette.webSurfaceHex)
         json.put("card", hex(palette.cardBg))
+        json.put("surfaceHigh", surfaceHighHex)
+        json.put("surfaceHighest", surfaceHighestHex)
         json.put("border", palette.webBorderHex)
         json.put("accent", palette.webAccentHex)
+        json.put("onAccent", hex(palette.onAccent))
+        json.put("accentContainer", accentContainerHex)
         json.put("textPrimary", hex(palette.textPrimary))
         json.put("textSecondary", hex(palette.textSecondary))
         return json

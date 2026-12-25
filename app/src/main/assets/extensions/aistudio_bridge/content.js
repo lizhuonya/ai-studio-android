@@ -4,6 +4,7 @@
   const HOST = "aistudio.google.com";
   const LOGIN_HOSTS = [
     "accounts.google.com",
+    "accounts.googleusercontent.com",
     "accounts.youtube.com",
     "myaccount.google.com",
     "login.google.com",
@@ -15,44 +16,52 @@
 
   const host = location.hostname;
   if (host !== HOST || LOGIN_HOSTS.some((h) => host === h || host.endsWith("." + h))) return;
+  if (window.__aisContentBridgeInitialized) return;
+  window.__aisContentBridgeInitialized = true;
 
-  const STYLE_ID = "ais-mobile-style";
-  const THEME_STYLE_ID = "ais-theme-override";
+  const runtime =
+    globalThis.browser?.runtime || globalThis.chrome?.runtime || null;
+  const promiseRuntime = Boolean(globalThis.browser?.runtime);
+
   const THEME_KEY = "ais_client_theme";
-  const FIXED_ATTR = "data-ais-theme-fixed";
-  const FIXED_SELECTOR = '[data-ais-theme-fixed="1"]';
-  const MAX_BLOB_BYTES = 25 * 1024 * 1024;
+  const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
+  const COOLDOWN = 1200;
   const MAX_PENDING = 120;
-  const MAX_FULL_VISIBLE = 160;
-  const MAX_FULL_VISITED = 900;
-  const COOLDOWN_MS = 1200;
+  const MAX_VISITS = 900;
+  const MAX_BLOCKS = 160;
 
-  const SKIP = "pre, code, kbd, samp, .hljs, .token, img, video, svg, canvas, .cdk-overlay-backdrop, .mat-drawer-backdrop, .cdk-overlay-container, .cdk-global-overlay-wrapper";
-  const BUTTON = 'button, [role="button"], input[type="button"], input[type="submit"], .mat-primary, .mat-accent, .mdc-button--raised, .mdc-button--unelevated';
-  const CONTAINERS = "html, body, ms-app, app-root, mat-sidenav-container, mat-sidenav-content, .mat-drawer-container, .mat-drawer-content, .mat-drawer, header, mat-toolbar, footer, .mat-mdc-menu-panel, .mat-mdc-dialog-surface, .chat-container, .prompt-box, .input-area, textarea, input";
-  const REPAIR_EXCLUDED = `${SKIP}, ${BUTTON}, [hidden], [inert]`;
-  const NON_BLOCK_TAGS = new Set([
-    "SPAN", "P", "A", "STRONG", "EM", "B", "I", "SMALL", "LI", "CODE", "PRE",
-    "KBD", "SAMP", "BR", "HR", "SCRIPT", "STYLE", "LINK", "META", "TEMPLATE", "NOSCRIPT"
-  ]);
-  const FONT_EXCLUDED = 'pre, code, kbd, samp, .hljs, .token, .material-icons, .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .google-symbols, [class*="material-symbols-"], [class*="symbol"], [class*="icon"]';
-  const FONT_SAFE = `:not(:is(${FONT_EXCLUDED})):not(:is(${FONT_EXCLUDED}) *)`;
+  const SKIP = [
+    "pre", "code", "kbd", "samp", ".hljs", ".token",
+    "img", "video", "svg", "canvas", "textarea", "input",
+    ".cdk-overlay-backdrop", ".mat-drawer-backdrop",
+    ".cdk-overlay-container", ".cdk-global-overlay-wrapper",
+    "script", "style", "link", "noscript", "iframe",
+    ".material-icons", '[class*="material-icons"]',
+    ".material-symbols-outlined", ".material-symbols-rounded", ".material-symbols-sharp",
+    '[class*="material-symbols"]', ".google-symbols",
+    '[class*="symbol"]', '[class*="icon"]'
+  ].join(",");
 
-  const api = typeof browser !== "undefined"
-    ? browser
-    : (typeof chrome !== "undefined" ? chrome : null);
-  const runtime = api && api.runtime;
+  const BUTTON = [
+    "button", '[role="button"]', "a[href]", "summary",
+    "mat-button", "mat-icon-button", ".mdc-button",
+    ".mat-mdc-button", ".mat-mdc-icon-button"
+  ].join(",");
 
-  const send = async (msg) => {
-    try {
-      if (!runtime || !runtime.sendMessage) return null;
-      return await runtime.sendMessage(msg);
-    } catch (_) {
-      return null;
-    }
-  };
+  const EXCLUDED = `${SKIP},${BUTTON}`;
+  const EXCLUDED_TREE = `:is(${EXCLUDED}),:is(${EXCLUDED}) *`;
+  const FONT_EXCLUDED = [
+    "pre", "code", "kbd", "samp", ".hljs", ".token",
+    ".material-icons", '[class*="material-icons"]',
+    ".material-symbols-outlined", ".material-symbols-rounded", ".material-symbols-sharp",
+    '[class*="material-symbols"]', ".google-symbols",
+    '[class*="symbol"]', '[class*="icon"]',
+    "svg", "math"
+  ].join(",");
+  const FONT_EXCLUDED_TREE =
+    `:is(${FONT_EXCLUDED}),:is(${FONT_EXCLUDED}) *`;
 
-  const CSS = `
+  const MOBILE_BASE_CSS = `
 html, body {
   max-width: 100vw;
   overflow-x: hidden;
@@ -65,11 +74,11 @@ body {
   padding-bottom: env(safe-area-inset-bottom, 0px);
   overscroll-behavior-x: none;
 }
-:is(body, p, li, blockquote, textarea, input, [contenteditable="true"], ms-text-chunk, .model-response-text, .user-prompt-container, .turn-content, .chat-container)${FONT_SAFE} {
+:is(body, p, li, blockquote, textarea, input, [contenteditable="true"], ms-text-chunk, .model-response-text, .user-prompt-container, .turn-content, .chat-container):not(${FONT_EXCLUDED_TREE}) {
   font-family: "Google Sans", "Roboto", "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "MiSans", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
   font-size-adjust: none !important;
 }
-:is(ms-text-chunk, .model-response-text, .user-prompt-container) :is(p, span, div)${FONT_SAFE} {
+:is(ms-text-chunk, .model-response-text, .user-prompt-container) :is(p, span, div):not(${FONT_EXCLUDED_TREE}) {
   font-size-adjust: none !important;
 }
 * { scrollbar-width: thin; }
@@ -83,624 +92,1003 @@ body {
 }
 `;
 
-  const ensureStyle = (id, css) => {
-    const parent = document.head || document.documentElement;
-    if (!parent) return;
-    let style = document.getElementById(id);
-    if (!style) {
-      style = document.createElement("style");
-      style.id = id;
-      style.textContent = css;
-      parent.appendChild(style);
-    } else if (style.textContent !== css) {
-      style.textContent = css;
-    }
-  };
-
-  const applyFontScale = () => {
-    if (document.documentElement) {
-      document.documentElement.style.removeProperty("--ais-font-scale");
-    }
-  };
-
-  let currentTheme = null;
-  let currentThemeCSS = "";
-  let themeSignature = "";
-  let initialized = false;
-  let fullScanDeferred = false;
-
+  const discoveredVarRoles = new Map();
+  let lastSheetCount = -1;
   const repaired = new WeakMap();
   const pendingNodes = new Set();
-  let wakeTimer = null;
-  let workHandle = null;
-  let workIsIdle = false;
-  let nextRepairAt = 0;
+  const colorCache = new Map();
 
-  const normalizeTheme = (payload) => {
-    if (!payload || typeof payload !== "object" || typeof payload.isLight !== "boolean") return null;
-    const light = payload.isLight;
-    const defaults = light
-      ? { bg: "#F6F7FA", surface: "#FFFFFF", card: "#FFFFFF", border: "#DADCE0", accent: "#1967D2", textPrimary: "#202124", textSecondary: "#5F6368" }
-      : { bg: "#0B0E14", surface: "#151922", card: "#1C2230", border: "#343B49", accent: "#A8C7FA", textPrimary: "#E3E3E3", textSecondary: "#B4B8C2" };
+  let currentTheme = null;
+  let currentFontScale = 1;
+  let themeRevision = 0;
+  let syncingRoot = false;
+  let started = false;
+  let pendingFullScan = false;
+  let idleHandle = null;
+  let cooldownTimer = null;
+  let lastScanTime = -Infinity;
+  let rootObserver = null;
+  let domObserver = null;
+  let observedBody = null;
+  let rasterContext = null;
 
-    const theme = {
-      id: typeof payload.id === "string" ? payload.id : (light ? "light" : "dark"),
-      isLight: light
-    };
-
-    for (const key of Object.keys(defaults)) {
-      const color = payload[key];
-      theme[key] = typeof color === "string"
-        && color.length <= 256
-        && !/[;{}<>]/.test(color)
-        && !/var\(|\b(?:currentcolor|inherit|initial|unset|revert(?:-layer)?|transparent)\b/i.test(color)
-        && window.CSS.supports("color", color)
-        ? color : defaults[key];
+  function send(message) {
+    if (!runtime) return Promise.resolve(null);
+    if (promiseRuntime) {
+      try {
+        return Promise.resolve(runtime.sendMessage(message)).catch(() => null);
+      } catch (_) {
+        return Promise.resolve(null);
+      }
     }
-    return theme;
-  };
+    return new Promise((resolve) => {
+      try {
+        runtime.sendMessage(message, (response) => {
+          const ignored = runtime.lastError;
+          resolve(ignored ? null : response);
+        });
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
 
-  const themeCSS = (t) => {
-    const variables = {
-      "--mat-sys-background": t.bg, "--mat-sys-on-background": t.textPrimary,
-      "--mat-sys-surface": t.surface, "--mat-sys-surface-dim": t.bg,
-      "--mat-sys-surface-bright": t.card, "--mat-sys-surface-container-lowest": t.bg,
-      "--mat-sys-surface-container-low": t.surface, "--mat-sys-surface-container": t.surface,
-      "--mat-sys-surface-container-high": t.card, "--mat-sys-surface-container-highest": t.card,
-      "--mat-sys-surface-variant": t.card, "--mat-sys-on-surface": t.textPrimary,
-      "--mat-sys-on-surface-variant": t.textSecondary, "--mat-sys-outline": t.border,
-      "--mat-sys-outline-variant": t.border, "--mat-sys-primary": t.accent,
-      "--mdc-theme-background": t.bg, "--mdc-theme-surface": t.surface,
-      "--mdc-theme-on-surface": t.textPrimary, "--mdc-theme-primary": t.accent,
-      "--mdc-theme-text-primary-on-background": t.textPrimary,
-      "--mdc-theme-text-secondary-on-background": t.textSecondary,
-      "--color-surface": t.surface, "--color-background": t.bg,
-      "--color-text": t.textPrimary, "--color-border": t.border, "--color-primary": t.accent
+  function readStorage(keys) {
+    for (const key of keys) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (raw == null) continue;
+        try {
+          return JSON.parse(raw);
+        } catch (_) {
+          return raw;
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function writeStorage(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (_) {}
+  }
+
+  function safeColor(value) {
+    if (typeof value !== "string") return null;
+    const color = value.trim();
+    if (!color || color.length > 160 || /[;{}<>\\]/.test(color)) return null;
+    if (/\/\*|\*\/|[\u0000-\u001f\u007f]/.test(color)) return null;
+    if (/\b(?:var|env|attr|url)\s*\(/i.test(color)) return null;
+    if (/\b(?:inherit|initial|unset|transparent|currentcolor|revert|revert-layer)\b/i.test(color)) {
+      return null;
+    }
+    try {
+      return window.CSS?.supports("color", color) ? color : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function colorRGBA(value) {
+    if (colorCache.has(value)) return colorCache.get(value);
+    let result = null;
+    try {
+      if (!rasterContext) {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 1;
+        rasterContext = canvas.getContext("2d", { willReadFrequently: true });
+      }
+      if (rasterContext) {
+        rasterContext.clearRect(0, 0, 1, 1);
+        rasterContext.fillStyle = value;
+        rasterContext.fillRect(0, 0, 1, 1);
+        const data = rasterContext.getImageData(0, 0, 1, 1).data;
+        result = [data[0], data[1], data[2], data[3] / 255];
+      }
+    } catch (_) {}
+    if (colorCache.size > 512) colorCache.clear();
+    colorCache.set(value, result);
+    return result;
+  }
+
+  function mix(a, b, ratio) {
+    const x = colorRGBA(a);
+    const y = colorRGBA(b);
+    if (!x || !y) return a;
+    const values = x.slice(0, 3).map((v, i) =>
+      Math.round(v * (1 - ratio) + y[i] * ratio)
+    );
+    return `rgb(${values.join(", ")})`;
+  }
+
+  function luminance(rgb) {
+    const linear = rgb.slice(0, 3).map((v) => {
+      const c = v / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
+  }
+
+  function contrast(a, b) {
+    const x = luminance(a);
+    const y = luminance(b);
+    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+  }
+
+  function normalizeTheme(payload) {
+    let source = payload;
+    if (typeof source === "string") {
+      try {
+        source = JSON.parse(source);
+      } catch (_) {
+        source = { id: source };
+      }
+    }
+    if (!source || typeof source !== "object" || Array.isArray(source)) source = {};
+    if (source.theme && typeof source.theme === "object") source = source.theme;
+
+    const id = typeof source.id === "string"
+      ? source.id.replace(/[^a-zA-Z0-9_\-\u3400-\u9fff]/g, "").slice(0, 64)
+      : "starry";
+    const isLight = typeof source.isLight === "boolean"
+      ? source.isLight
+      : /light|paper|浅纸/i.test(id);
+    const black = /black|amoled|oled|纯黑/i.test(id);
+    const wallpaper = /wallpaper|壁纸/i.test(id);
+
+    const base = isLight
+      ? {
+          bg: "#F8F6F0", surface: "#F0EEE7", card: "#FFFFFF",
+          border: "#D6D3CA", accent: "#425DA8",
+          textPrimary: "#202124", textSecondary: "#5F6368"
+        }
+      : black
+        ? {
+            bg: "#000000", surface: "#0D0D0F", card: "#151518",
+            border: "#303036", accent: "#A8C7FA",
+            textPrimary: "#ECEDEE", textSecondary: "#ADB0B6"
+          }
+        : wallpaper
+          ? {
+              bg: "#131622", surface: "#1B2030", card: "#232A3B",
+              border: "#394359", accent: "#BAC7F5",
+              textPrimary: "#EEF0F8", textSecondary: "#BAC1D2"
+            }
+          : {
+              bg: "#0B1220", surface: "#121D30", card: "#19263B",
+              border: "#30415A", accent: "#A8C7FA",
+              textPrimary: "#E8EEF8", textSecondary: "#ADBBD0"
+            };
+
+    const t = { id, isLight };
+    for (const key of [
+      "bg", "surface", "card", "border", "accent",
+      "textPrimary", "textSecondary"
+    ]) {
+      t[key] = safeColor(source[key]) || base[key];
+    }
+    t.surfaceHigh = safeColor(source.surfaceHigh) ||
+      mix(t.surface, isLight ? "#FFFFFF" : t.textPrimary, isLight ? 0.38 : 0.045);
+    t.surfaceHighest = safeColor(source.surfaceHighest) ||
+      mix(t.surfaceHigh, isLight ? t.textPrimary : "#FFFFFF", isLight ? 0.065 : 0.055);
+    const accentRGB = colorRGBA(t.accent) || [168, 199, 250, 1];
+    t.onAccent = safeColor(source.onAccent) ||
+      (contrast(accentRGB, [0, 0, 0]) >= contrast(accentRGB, [255, 255, 255])
+        ? "#10131A" : "#FFFFFF");
+    t.accentContainer = safeColor(source.accentContainer) ||
+      mix(t.surface, t.accent, isLight ? 0.16 : 0.22);
+    return t;
+  }
+
+  function classifyVarName(name) {
+    if (typeof name !== "string" || !/^--[a-zA-Z0-9_-]+$/.test(name)) return null;
+    const n = name.toLowerCase();
+    if (/(error|danger|success|warn|warning|green|red|yellow|orange|pink|purple|cyan|teal|amber|blue|font|size|radius|space|gap|pad|margin|width|height|z-index|duration|ease|shadow|opacity|blur|line-height|weight|letter|transition|delay|index|scale|icon|elevation|motion|shape|state-layer-opacity|scrollbar)/.test(n)) {
+      return null;
+    }
+    if (/(on-primary-container|on-accent-container|on-secondary-container)/.test(n)) {
+      return "textPrimary";
+    }
+    if (/(on-primary|on-accent|primary-foreground|accent-foreground|inverse-on-surface)/.test(n)) {
+      return "onAccent";
+    }
+    if (/(primary-container|accent-container|secondary-container|selected-container|selected-bg|active-bg|tonal-container)/.test(n)) {
+      return "accentContainer";
+    }
+    if (/(^--(color-v3-|mat-sys-|gm3-sys-color-|mdc-theme-|sys-color-|color-)?(primary|accent|link|focus-ring)$|brand-primary|theme-accent|caret-color)/.test(n)) {
+      return "accent";
+    }
+    if (/(on-surface-var|on-surface-variant|text-var|text-secondary|text-muted|muted-foreground|subtext|placeholder|hint|secondary-text)/.test(n)) {
+      return "textSecondary";
+    }
+    if (/(on-surface|on-background|foreground|^--(color-v3-|color-)?text$|text-primary|text-main|ink-color)/.test(n)) {
+      return "textPrimary";
+    }
+    if (/(outline-var|outline-variant|outline|border|divider|separator|stroke|hairline)/.test(n)) {
+      return "border";
+    }
+    if (/(surface-container-lowest|surface-dim|^--(color-v3-|mat-sys-|gm3-sys-color-|mdc-theme-|sys-color-|color-)?(surface|background|bg)$|page-bg|body-background|canvas|app-bg|toolbar-bg|header-bg)/.test(n)) {
+      return "bg";
+    }
+    if (/(surface-container-highest|container-highest|surface-highest|surface-bright|hover-bg|elevated-high|bg-highest)/.test(n)) {
+      return "surfaceHighest";
+    }
+    if (/(surface-container-high|container-high|surface-high|surface-variant|surface-var|prompt-bg|composer|input-bg|user-turn|bubble|popover|dialog|menu|tooltip|well|chip-container)/.test(n)) {
+      return "surfaceHigh";
+    }
+    if (/(surface-container-low|surface-container|surface-low|card|panel|sidebar|drawer|nav-bg|bg-secondary)/.test(n)) {
+      return "surface";
+    }
+    return null;
+  }
+
+  function discoverCssVariables(force = false) {
+    const count = document.styleSheets.length;
+    if (!force && count === lastSheetCount) return false;
+    lastSheetCount = count;
+    let changed = false;
+    const visited = new WeakSet();
+
+    function remember(name) {
+      const role = classifyVarName(name);
+      if (role && discoveredVarRoles.get(name) !== role) {
+        discoveredVarRoles.set(name, role);
+        changed = true;
+      }
+    }
+
+    function inspectStyle(style) {
+      if (!style) return;
+      for (let i = 0; i < style.length; i++) {
+        const property = style[i];
+        if (property.startsWith("--")) remember(property);
+        const value = style.getPropertyValue(property);
+        if (!value || !value.includes("var(")) continue;
+        const pattern = /var\(\s*(--[a-zA-Z0-9_-]+)/g;
+        let match;
+        while ((match = pattern.exec(value))) remember(match[1]);
+      }
+    }
+
+    function inspectRules(rules) {
+      for (let i = 0; i < rules.length; i++) {
+        const rule = rules[i];
+        try {
+          inspectStyle(rule.style);
+          if (rule.styleSheet) inspectSheet(rule.styleSheet);
+          if (rule.cssRules) inspectRules(rule.cssRules);
+        } catch (_) {}
+      }
+    }
+
+    function inspectSheet(sheet) {
+      if (!sheet || visited.has(sheet)) return;
+      visited.add(sheet);
+      if (sheet.ownerNode?.id === "ais-theme-override") return;
+      try {
+        inspectRules(sheet.cssRules);
+      } catch (_) {}
+    }
+
+    for (const sheet of document.styleSheets) inspectSheet(sheet);
+    try {
+      for (const sheet of document.adoptedStyleSheets || []) inspectSheet(sheet);
+    } catch (_) {}
+
+    inspectStyle(document.documentElement?.style);
+    inspectStyle(document.body?.style);
+    const walker = document.createTreeWalker(
+      document.documentElement,
+      NodeFilter.SHOW_ELEMENT,
+      {
+        acceptNode(node) {
+          return node.matches("ms-app, app-root, [data-theme], [style*='--']")
+            ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        }
+      }
+    );
+    let node;
+    let inlineCount = 0;
+    while (inlineCount < 40 && (node = walker.nextNode())) {
+      inspectStyle(node.style);
+      inlineCount++;
+    }
+    return changed;
+  }
+
+  function coreVarRoles() {
+    const roles = new Map();
+    const suffixes = {
+      bg: ["surface", "background", "bg", "surface-container-lowest", "surface-dim"],
+      surface: ["surface-container-low", "surface-container", "surface-low", "card", "panel"],
+      surfaceHigh: [
+        "surface-container-high", "surface-high", "surface-variant",
+        "surface-var", "input-bg", "prompt-bg"
+      ],
+      surfaceHighest: [
+        "surface-container-highest", "surface-highest", "surface-bright", "hover-bg"
+      ],
+      border: ["outline", "outline-var", "outline-variant", "border", "divider"],
+      accent: ["primary", "accent", "link", "focus-ring"],
+      onAccent: ["on-primary", "on-accent", "inverse-on-surface"],
+      accentContainer: ["primary-container", "accent-container", "secondary-container"],
+      textPrimary: [
+        "on-surface", "on-background", "text", "text-primary",
+        "on-primary-container", "on-secondary-container"
+      ],
+      textSecondary: [
+        "on-surface-variant", "on-surface-var", "text-var", "text-secondary",
+        "text-muted", "placeholder"
+      ]
     };
+    for (const prefix of [
+      "--color-v3-", "--mat-sys-", "--gm3-sys-color-",
+      "--mdc-theme-", "--sys-color-", "--color-"
+    ]) {
+      for (const [role, names] of Object.entries(suffixes)) {
+        for (const name of names) roles.set(prefix + name, role);
+      }
+    }
+    roles.set("--mdc-theme-text-primary-on-background", "textPrimary");
+    roles.set("--mdc-theme-text-secondary-on-background", "textSecondary");
+    return roles;
+  }
 
-    const safe = (selectors) => selectors.split(",").map((s) =>
-      `${s.trim()}:not(:is(${SKIP}, ${BUTTON})):not(:is(${SKIP}, ${BUTTON}) *)`
+  const CORE_ROLES = coreVarRoles();
+
+  function guarded(selectors) {
+    return selectors.split(",").map((s) =>
+      `${s.trim()}:not(${EXCLUDED_TREE})`
     ).join(",\n");
+  }
 
-    return `html, body { ${Object.entries(variables).map(([k, v]) => `${k}: ${v} !important;`).join("\n")} }
-${safe(CONTAINERS)} {
+  function themeCSS(t) {
+    const variables = new Map(CORE_ROLES);
+    for (const [name, role] of discoveredVarRoles) variables.set(name, role);
+    const declarations = [];
+    for (const [name, role] of variables) {
+      if (t[role]) declarations.push(`${name}: ${t[role]} !important;`);
+    }
+
+    return `
+:root, html, body, ms-app, app-root, .dark-theme, .light-theme,
+body.dark-theme, body.light-theme {
+  ${declarations.join("\n  ")}
+  color-scheme: ${t.isLight ? "light" : "dark"} !important;
+}
+${guarded("html, body, ms-app, app-root, mat-sidenav-container, mat-sidenav-content, .mat-drawer-container, .mat-drawer-content")} {
+  background-color: ${t.bg} !important;
+  color: ${t.textPrimary} !important;
+}
+${guarded("ms-toolbar, ms-header, header, mat-toolbar, .toolbar-container")} {
+  background-color: ${t.bg} !important;
+  color: ${t.textPrimary} !important;
+  border-color: ${t.border} !important;
+}
+${guarded("mat-sidenav, .mat-drawer, .mat-mdc-menu-panel, .mat-mdc-dialog-surface, .mat-mdc-select-panel")} {
   background-color: ${t.surface} !important;
   color: ${t.textPrimary} !important;
   border-color: ${t.border} !important;
-  transition: background-color .2s ease, color .2s ease, border-color .2s ease;
 }
-${safe("html, body, ms-app, app-root")} { background-color: ${t.bg} !important; }
-${safe(".mat-mdc-menu-panel, .mat-mdc-dialog-surface, .prompt-box, .input-area")} { background-color: ${t.card} !important; }
-${safe("textarea, input")} { caret-color: ${t.accent} !important; }
+${guarded("ms-prompt-input-wrapper")} {
+  background-color: ${t.bg} !important;
+}
+:is(ms-prompt-input-wrapper textarea, ms-autosize-textarea textarea,
+.prompt-box textarea, .prompt-input-wrapper textarea, textarea,
+input[type="text"], input[type="search"], input:not([type]))
+:not(:is(pre, code, .hljs, .token, button, [role="button"]) *) {
+  background-color: transparent !important;
+  color: ${t.textPrimary} !important;
+  caret-color: ${t.accent} !important;
+}
+:is(ms-prompt-input-wrapper textarea, ms-autosize-textarea textarea) {
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+textarea::placeholder, input::placeholder {
+  color: ${t.textSecondary} !important;
+  opacity: 0.82 !important;
+}
 `;
-  };
+  }
 
-  let syncingRoot = false;
-  const syncDocumentTheme = () => {
-    const t = currentTheme;
-    if (syncingRoot || !t || !document.documentElement) return;
-    syncingRoot = true;
-    try {
-      const scheme = t.isLight ? "light" : "dark";
-      for (const el of [document.documentElement, document.body]) {
-        if (!el) continue;
-        if (el.style.getPropertyValue("color-scheme") !== scheme ||
-            el.style.getPropertyPriority("color-scheme") !== "important") {
-          el.style.setProperty("color-scheme", scheme, "important");
-        }
-        if (el.getAttribute("data-theme") !== scheme) el.setAttribute("data-theme", scheme);
-        el.classList.toggle("light-theme", t.isLight);
-        el.classList.toggle("dark-theme", !t.isLight);
-      }
-      ensureStyle(THEME_STYLE_ID, currentThemeCSS);
-    } finally {
-      syncingRoot = false;
+  function setStyle(id, text) {
+    let style = document.getElementById(id);
+    if (!style || style.tagName !== "STYLE") {
+      style = document.createElement("style");
+      style.id = id;
+      (document.head || document.documentElement).appendChild(style);
     }
-  };
+    if (style.textContent !== text) style.textContent = text;
+    return style;
+  }
 
-  const syncThemeColor = () => {
-    if (!currentTheme || !document.documentElement) return;
+  function renderTheme() {
+    if (!currentTheme) return;
+    setStyle("ais-theme-override", themeCSS(currentTheme));
     let meta = document.querySelector('meta[name="theme-color"]');
     if (!meta) {
       meta = document.createElement("meta");
       meta.name = "theme-color";
-      meta.content = currentTheme.bg;
-      (document.head || document.documentElement).appendChild(meta);
-    } else if (meta.content !== currentTheme.bg) {
-      meta.content = currentTheme.bg;
+      (document.head || document.documentElement)?.appendChild(meta);
     }
-  };
+    if (meta && meta.content !== currentTheme.bg) meta.content = currentTheme.bg;
+  }
 
-  const rootObserver = new MutationObserver(syncDocumentTheme);
-
-  const readRGB = (value) => {
-    const match = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%)?)?\s*\)$/i.exec(value);
-    if (!match) return null;
-    return [
-      Number(match[1]), Number(match[2]), Number(match[3]),
-      match[4] === undefined ? 1 : Number(match[4]) / (match[5] ? 100 : 1)
-    ];
-  };
-
-  const linearChannel = (value) => {
-    const n = value / 255;
-    return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
-  };
-
-  const luminance = (rgb) =>
-    0.2126 * linearChannel(rgb[0]) + 0.7152 * linearChannel(rgb[1]) + 0.0722 * linearChannel(rgb[2]);
-
-  const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-
-  const isVisible = (el, style) => {
-    if (!el || !el.isConnected || el.hidden) return false;
-    if (el.offsetParent === null && el !== document.body && el !== document.documentElement) {
-      style = style || getComputedStyle(el);
-      if (style.position !== "fixed") return false;
-    }
-    style = style || getComputedStyle(el);
-    if (style.visibility !== "visible" || style.display === "none" || Number(style.opacity) === 0) {
-      return false;
-    }
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
-  };
-
-  const isCandidate = (el) =>
-    !NON_BLOCK_TAGS.has(el.tagName) &&
-    el.namespaceURI === "http://www.w3.org/1999/xhtml" &&
-    !el.hidden;
-
-  const readBlock = (el) => {
-    if (!isCandidate(el) || !el.isConnected || el.closest(REPAIR_EXCLUDED)) return null;
-    const style = getComputedStyle(el);
-    const display = style.display;
-    if (display.startsWith("inline") || display === "contents" ||
-        display === "none" || display.startsWith("ruby")) {
-      return null;
-    }
-    return isVisible(el, style) ? style : null;
-  };
-
-  const planRepair = (el, style, writes) => {
-    if (repaired.has(el) || style.backgroundImage !== "none") return;
-
-    const bg = readRGB(style.backgroundColor);
-    if (!bg || bg[3] < 0.72) return;
-
-    const chroma = Math.max(bg[0], bg[1], bg[2]) - Math.min(bg[0], bg[1], bg[2]);
-    if (chroma >= 45) return;
-
-    const bgLum = luminance(bg);
-    const wrongSurface = currentTheme.isLight
-      ? bgLum < 0.12
-      : (bgLum > 0.72 || (currentTheme.id === "amoled_black" && bgLum < 0.03));
-    if (wrongSurface) {
-      const targetBg = currentTheme.id === "amoled_black" && bgLum < 0.015
-        ? currentTheme.bg
-        : currentTheme.surface;
-      writes.push([el, targetBg, currentTheme.textPrimary]);
-      return;
-    }
-
-    const fg = readRGB(style.color);
-    if (!fg) return;
-    const alpha = fg[3];
-    const visibleFg = alpha === 1 ? fg : [
-      fg[0] * alpha + bg[0] * (1 - alpha),
-      fg[1] * alpha + bg[1] * (1 - alpha),
-      fg[2] * alpha + bg[2] * (1 - alpha)
-    ];
-
-    if (contrast(luminance(visibleFg), bgLum) < 4.5) {
-      const color = contrast(1, bgLum) >= contrast(0, bgLum) ? "#fff" : "#000";
-      writes.push([el, null, color]);
-    }
-  };
-
-  const commitRepairs = (writes) => {
-    for (const [el, background, color] of writes) {
-      if (!el.isConnected || repaired.has(el)) continue;
-      const original = [];
-      for (const [prop, value] of [["background-color", background], ["color", color]]) {
-        if (value === null) continue;
-        original.push([prop, el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]);
-        el.style.setProperty(prop, value, "important");
+  function syncRoot() {
+    if (!currentTheme || syncingRoot) return;
+    syncingRoot = true;
+    if (rootObserver) rootObserver.disconnect();
+    try {
+      for (const el of [document.documentElement, document.body]) {
+        if (!el) continue;
+        el.classList.toggle("light-theme", currentTheme.isLight);
+        el.classList.toggle("dark-theme", !currentTheme.isLight);
+        for (const name of ["light", "dark"]) {
+          if (el.classList.contains(name)) {
+            el.classList.remove(name);
+            el.classList.add(currentTheme.isLight ? "light" : "dark");
+            break;
+          }
+        }
+        el.setAttribute("data-theme", currentTheme.isLight ? "light" : "dark");
       }
-      repaired.set(el, original);
-      el.setAttribute(FIXED_ATTR, "1");
+    } finally {
+      syncingRoot = false;
+      observeRoots();
     }
-  };
+  }
 
-  const restoreRepairs = () => {
-    for (const el of document.querySelectorAll(FIXED_SELECTOR)) {
-      const original = repaired.get(el);
-      if (original) {
-        for (const [prop, value, priority] of original) {
-          if (value) el.style.setProperty(prop, value, priority);
-          else el.style.removeProperty(prop);
+  function observeRoots() {
+    if (!rootObserver) return;
+    for (const el of [document.documentElement, document.body]) {
+      if (el) rootObserver.observe(el, {
+        attributes: true,
+        attributeFilter: ["class", "data-theme"],
+        subtree: false
+      });
+    }
+  }
+
+  function restoreRepairs() {
+    for (const el of document.querySelectorAll('[data-ais-theme-fixed="1"]')) {
+      const record = repaired.get(el);
+      if (record) {
+        for (const [property, entry] of record) {
+          if (
+            el.style.getPropertyValue(property) === entry.applied &&
+            el.style.getPropertyPriority(property) === "important"
+          ) {
+            if (entry.value) {
+              el.style.setProperty(property, entry.value, entry.priority);
+            } else {
+              el.style.removeProperty(property);
+            }
+          }
         }
         repaired.delete(el);
       }
-      el.removeAttribute(FIXED_ATTR);
+      el.removeAttribute("data-ais-theme-fixed");
     }
-  };
-
-  const scanFullContrast = () => {
-    if (!currentTheme || !document.body) return;
-    if (document.hidden) {
-      fullScanDeferred = true;
-      return;
-    }
-
-    fullScanDeferred = false;
-    const writes = [];
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
-    let el = walker.currentNode;
-    let visited = 0;
-    let visible = 0;
-    while (el && visited < MAX_FULL_VISITED && visible < MAX_FULL_VISIBLE) {
-      visited++;
-      const style = readBlock(el);
-      if (style) {
-        visible++;
-        planRepair(el, style, writes);
-      }
-      if (visited >= MAX_FULL_VISITED || visible >= MAX_FULL_VISIBLE) break;
-      el = walker.nextNode();
-    }
-    commitRepairs(writes);
-    nextRepairAt = performance.now() + COOLDOWN_MS;
-  };
-
-  const discardPending = () => {
-    pendingNodes.clear();
-    if (wakeTimer !== null) {
-      clearTimeout(wakeTimer);
-      wakeTimer = null;
-    }
-    if (workHandle !== null) {
-      if (workIsIdle) window.cancelIdleCallback(workHandle);
-      else clearTimeout(workHandle);
-      workHandle = null;
-    }
-  };
-
-  const flushPending = (deadline) => {
-    workHandle = null;
-    if (document.hidden || !currentTheme) {
-      discardPending();
-      return;
-    }
-    if (performance.now() < nextRepairAt) {
-      schedulePending();
-      return;
-    }
-
-    const writes = [];
-    const hasIdleBudget = deadline && !deadline.didTimeout;
-    const limit = hasIdleBudget ? MAX_PENDING : 24;
-    let count = 0;
-    for (const el of pendingNodes) {
-      if (count >= limit || (count > 0 && hasIdleBudget && deadline.timeRemaining() <= 2)) break;
-      pendingNodes.delete(el);
-      count++;
-      if (repaired.has(el)) continue;
-      const style = readBlock(el);
-      if (style) planRepair(el, style, writes);
-    }
-    commitRepairs(writes);
-    nextRepairAt = performance.now() + COOLDOWN_MS;
-    schedulePending();
-  };
-
-  function schedulePending() {
-    if (!pendingNodes.size || document.hidden || !currentTheme ||
-        wakeTimer !== null || workHandle !== null) return;
-
-    const remaining = nextRepairAt - performance.now();
-    if (remaining > 0) {
-      wakeTimer = setTimeout(() => {
-        wakeTimer = null;
-        schedulePending();
-      }, Math.ceil(remaining));
-      return;
-    }
-
-    workIsIdle = typeof window.requestIdleCallback === "function" &&
-      typeof window.cancelIdleCallback === "function";
-    workHandle = workIsIdle
-      ? window.requestIdleCallback(flushPending, { timeout: 1200 })
-      : setTimeout(flushPending, 700);
   }
 
-  const domObserver = new MutationObserver((mutations) => {
-    if (document.hidden || !currentTheme) return;
+  function applyTheme(payload, options = {}) {
+    currentTheme = normalizeTheme(payload);
+    themeRevision++;
+    pendingNodes.clear();
+    restoreRepairs();
+    syncRoot();
+    discoverCssVariables(true);
+    renderTheme();
+    if (options.persist !== false) writeStorage(THEME_KEY, currentTheme);
+    if (started && options.scan !== false) {
+      if (document.hidden) pendingFullScan = true;
+      else scanFullContrast();
+    }
+    return currentTheme;
+  }
 
-    collect:
-    for (const mutation of mutations) {
-      for (const node of mutation.addedNodes) {
-        if (pendingNodes.size >= MAX_PENDING) break collect;
-        if (node.nodeType === Node.ELEMENT_NODE && isCandidate(node) &&
-            node.isConnected && !repaired.has(node)) {
-          pendingNodes.add(node);
+  // 阅读字号由原生 GeckoView.settings.fontSizeFactor 统一驱动，此处仅维护移动端排版与中文字体回退栈
+  function applyFontScale() {
+    setStyle("ais-mobile-style", MOBILE_BASE_CSS);
+    if (document.documentElement) {
+      document.documentElement.style.removeProperty("--ais-font-scale");
+    }
+    return currentFontScale;
+  }
+
+  function isExcluded(el) {
+    return !el || el.nodeType !== Node.ELEMENT_NODE ||
+      Boolean(el.closest(EXCLUDED));
+  }
+
+  function planRepair(el, style, writes) {
+    if (!currentTheme || repaired.has(el) || isExcluded(el)) return;
+    if (style.backgroundImage !== "none") return;
+
+    const bg = colorRGBA(style.backgroundColor);
+    if (!bg || bg[3] < 0.72) return;
+    const chroma = Math.max(...bg.slice(0, 3)) - Math.min(...bg.slice(0, 3));
+    if (chroma >= 30) return;
+
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 4 || rect.height < 4 ||
+        rect.bottom < 0 || rect.top > innerHeight ||
+        rect.right < 0 || rect.left > innerWidth) return;
+
+    const t = currentTheme;
+    const bgLum = luminance(bg);
+    const radius = parseFloat(style.borderTopLeftRadius || "0") || 0;
+    let replacement = null;
+
+    if (t.isLight && bgLum < 0.12) {
+      if (rect.width >= innerWidth * 0.82 && radius < 12) {
+        replacement = t.bg;
+      } else if (rect.width <= 260 && rect.height <= 64) {
+        replacement = t.surfaceHigh;
+      } else {
+        replacement = t.surface;
+      }
+    } else if (!t.isLight) {
+      if (bgLum > 0.72) {
+        replacement = t.surfaceHigh;
+      } else {
+        const mean = (bg[0] + bg[1] + bg[2]) / 3;
+        const themeBG = colorRGBA(t.bg);
+        const distance = themeBG
+          ? Math.hypot(bg[0] - themeBG[0], bg[1] - themeBG[1], bg[2] - themeBG[2])
+          : 0;
+        const deadGray = chroma <= 8 && mean >= 14 && mean <= 48;
+        if (deadGray && distance > 10) {
+          if (rect.width >= innerWidth * 0.80 && radius < 12) {
+            replacement = t.bg;
+          } else if (radius >= 12 && themeBG) {
+            const themeChroma =
+              Math.max(...themeBG.slice(0, 3)) - Math.min(...themeBG.slice(0, 3));
+            if (themeChroma > 8 || luminance(themeBG) < 0.005) {
+              replacement = t.surfaceHigh;
+            }
+          }
         }
       }
     }
-    schedulePending();
-  });
 
-  const applyTheme = (payload) => {
-    const theme = normalizeTheme(payload);
-    if (!theme) return;
+    const properties = {};
+    if (replacement) {
+      properties["background-color"] = replacement;
+      properties.color = t.textPrimary;
+    } else {
+      const foreground = colorRGBA(style.color);
+      if (foreground && foreground[3] >= 0.72) {
+        const composite = foreground.slice(0, 3).map((v, i) =>
+          v * foreground[3] + bg[i] * (1 - foreground[3])
+        );
+        const primary = colorRGBA(t.textPrimary);
+        if (contrast(composite, bg) < 4 && primary && contrast(primary, bg) >= 4) {
+          properties.color = t.textPrimary;
+        }
+      }
+    }
+    if (Object.keys(properties).length) writes.push({ el, properties });
+  }
 
-    const signature = JSON.stringify(theme);
-    const changed = signature !== themeSignature;
-    if (changed) {
-      discardPending();
-      restoreRepairs();
-      currentTheme = theme;
-      currentThemeCSS = themeCSS(theme);
-      themeSignature = signature;
-      try {
-        localStorage.setItem(THEME_KEY, signature);
-      } catch (_) {}
+  function applyWrites(writes, revision) {
+    if (revision !== themeRevision) return;
+    for (const { el, properties } of writes) {
+      if (!el.isConnected || repaired.has(el)) continue;
+      const record = new Map();
+      for (const [property, value] of Object.entries(properties)) {
+        const entry = {
+          value: el.style.getPropertyValue(property),
+          priority: el.style.getPropertyPriority(property),
+          applied: ""
+        };
+        el.style.setProperty(property, value, "important");
+        entry.applied = el.style.getPropertyValue(property);
+        record.set(property, entry);
+      }
+      repaired.set(el, record);
+      el.setAttribute("data-ais-theme-fixed", "1");
+    }
+  }
+
+  function scanNodes(roots) {
+    if (!currentTheme || document.hidden) return;
+    const revision = themeRevision;
+    const writes = [];
+    const seen = new WeakSet();
+    let visits = 0;
+    let blocks = 0;
+
+    function inspect(el) {
+      if (seen.has(el)) return true;
+      seen.add(el);
+      if (++visits > MAX_VISITS) return false;
+      if (isExcluded(el)) return true;
+      if (repaired.has(el)) return true;
+      const style = getComputedStyle(el);
+      if (
+        style.display === "none" || style.visibility !== "visible" ||
+        Number(style.opacity) < 0.72 ||
+        !/^(block|flex|grid|inline-block|inline-flex|inline-grid|flow-root|table|list-item)/.test(style.display)
+      ) return true;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 4 || rect.height < 4 ||
+          rect.bottom < 0 || rect.top > innerHeight ||
+          rect.right < 0 || rect.left > innerWidth) return true;
+      if (++blocks > MAX_BLOCKS) return false;
+      planRepair(el, style, writes);
+      return true;
     }
 
-    syncDocumentTheme();
-    syncThemeColor();
-    if (changed && initialized) scanFullContrast();
-  };
+    outer:
+    for (const root of roots) {
+      if (!root?.isConnected || root.nodeType !== Node.ELEMENT_NODE) continue;
+      if (!inspect(root)) break;
+      if (isExcluded(root)) continue;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
+        acceptNode(node) {
+          if (node.matches(EXCLUDED)) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      });
+      let el;
+      while ((el = walker.nextNode())) {
+        if (!inspect(el)) break outer;
+      }
+      if (visits >= MAX_VISITS || blocks >= MAX_BLOCKS) break;
+    }
 
-  const findInput = () => {
+    applyWrites(writes, revision);
+  }
+
+  function scanFullContrast() {
+    if (!document.body || document.hidden) {
+      pendingFullScan = true;
+      return;
+    }
+    pendingFullScan = false;
+    pendingNodes.clear();
+    lastScanTime = performance.now();
+    scanNodes([document.body]);
+  }
+
+  function refreshDiscoveredVariables() {
+    if (document.hidden || !currentTheme) return;
+    if (discoverCssVariables()) renderTheme();
+  }
+
+  function queueIncrementalScan() {
+    if (document.hidden || idleHandle !== null || cooldownTimer !== null) return;
+    const wait = Math.max(0, COOLDOWN - (performance.now() - lastScanTime));
+    cooldownTimer = setTimeout(() => {
+      cooldownTimer = null;
+      if (document.hidden) return;
+      const run = () => {
+        idleHandle = null;
+        if (document.hidden) return;
+        lastScanTime = performance.now();
+        refreshDiscoveredVariables();
+        const roots = Array.from(pendingNodes);
+        pendingNodes.clear();
+        if (roots.length) scanNodes(roots);
+      };
+      idleHandle = typeof window.requestIdleCallback === "function"
+        ? window.requestIdleCallback(run, { timeout: COOLDOWN })
+        : window.setTimeout(run, 32);
+    }, wait);
+  }
+
+  function collectNode(node) {
+    if (node.nodeType !== Node.ELEMENT_NODE || isExcluded(node)) return;
+    if (pendingNodes.has(node)) return;
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+      if (pendingNodes.has(parent)) return;
+    }
+    if (pendingNodes.size < MAX_PENDING) pendingNodes.add(node);
+  }
+
+  function observeBody() {
+    if (!document.body || observedBody === document.body) return;
+    observedBody = document.body;
+    domObserver?.disconnect();
+    domObserver = new MutationObserver((records) => {
+      if (document.hidden) return;
+      for (const record of records) {
+        if (pendingNodes.size >= MAX_PENDING) break;
+        for (const node of record.addedNodes) {
+          collectNode(node);
+          if (pendingNodes.size >= MAX_PENDING) break;
+        }
+      }
+      if (pendingNodes.size || document.styleSheets.length !== lastSheetCount) {
+        queueIncrementalScan();
+      }
+    });
+    domObserver.observe(document.body, { childList: true, subtree: true });
+    observeRoots();
+  }
+
+  function inputUsable(el) {
+    if (!el || !el.isConnected || el.disabled || el.readOnly) return false;
+    if (el.closest("[inert], [aria-hidden='true']")) return false;
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 &&
+      style.display !== "none" && style.visibility !== "hidden";
+  }
+
+  function findInput() {
     const active = document.activeElement;
-    if (active) {
-      if ((active.tagName === "TEXTAREA" || active.tagName === "INPUT") &&
-          !active.disabled && !active.readOnly) return active;
-      if (active.isContentEditable) return active;
-    }
-
-    let best = null;
-    let bestScore = -Infinity;
+    if (active?.matches?.("textarea, input[type='text'], input[type='search'], input:not([type]), [contenteditable='true']") &&
+        inputUsable(active)) return active;
     for (const selector of [
-      "textarea:not([disabled]):not([readonly])",
+      "ms-prompt-input-wrapper textarea",
+      "ms-autosize-textarea textarea",
+      ".prompt-box textarea",
+      ".prompt-input-wrapper textarea",
+      "textarea",
+      '[contenteditable="true"][role="textbox"]',
       '[contenteditable="true"]',
-      'input[type="text"], input:not([type])'
+      'input[type="text"]',
+      "input:not([type])"
     ]) {
       for (const el of document.querySelectorAll(selector)) {
-        if (el.disabled || el.readOnly || !isVisible(el)) continue;
-        const label = (el.getAttribute("aria-label") || el.getAttribute("placeholder") || "").toLowerCase();
-        const rect = el.getBoundingClientRect();
-        const score = (/prompt|type|ask|message|chat|输入|提问/.test(label) ? 10 : 0)
-          + Math.min(5, rect.width / 200) + Math.min(5, rect.top / 200);
-        if (score > bestScore) {
-          best = el;
-          bestScore = score;
-        }
+        if (inputUsable(el)) return el;
       }
     }
-    return best;
-  };
+    return null;
+  }
 
-  const setNativeValue = (el, text) => {
-    const proto = el.tagName === "TEXTAREA"
-      ? HTMLTextAreaElement.prototype
-      : HTMLInputElement.prototype;
-    const desc = Object.getOwnPropertyDescriptor(proto, "value");
-    if (desc && desc.set) desc.set.call(el, text);
-    else el.value = text;
-    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
-  };
+  function insertVoiceText(payload) {
+    const text = typeof payload === "string"
+      ? payload
+      : payload?.text ?? payload?.transcript ?? payload?.value;
+    if (typeof text !== "string" || !text) return { handled: false, ok: false, error: "Invalid text" };
+    const input = findInput();
+    if (!input) return { handled: false, ok: false, error: "Input not found" };
 
-  const insertVoiceText = (text) => {
-    const value = typeof text === "string" ? text : "";
-    if (!value) return { handled: false };
-    const el = findInput();
-    if (!el) return { handled: false };
+    input.focus({ preventScroll: true });
+    const before = new InputEvent("beforeinput", {
+      bubbles: true, cancelable: true,
+      inputType: "insertText", data: text, composed: true
+    });
+    if (!input.dispatchEvent(before)) return { handled: false, ok: false, error: "Input cancelled" };
 
-    try {
-      el.focus();
-      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-        const cur = el.value || "";
-        const start = typeof el.selectionStart === "number" ? el.selectionStart : cur.length;
-        const end = typeof el.selectionEnd === "number" ? el.selectionEnd : cur.length;
-        setNativeValue(el, cur.slice(0, start) + value + cur.slice(end));
-        const pos = start + value.length;
-        try { el.setSelectionRange(pos, pos); } catch (_) {}
-        return { handled: true };
+    if (input.matches("textarea, input")) {
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? start;
+      const value = input.value.slice(0, start) + text + input.value.slice(end);
+      const prototype = input.tagName === "TEXTAREA"
+        ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
+      if (setter) setter.call(input, value);
+      else input.value = value;
+      try {
+        input.setSelectionRange(start + text.length, start + text.length);
+      } catch (_) {}
+    } else {
+      const selection = window.getSelection();
+      let range;
+      if (selection?.rangeCount && input.contains(selection.anchorNode)) {
+        range = selection.getRangeAt(0);
+      } else {
+        range = document.createRange();
+        range.selectNodeContents(input);
+        range.collapse(false);
       }
+      range.deleteContents();
+      const node = document.createTextNode(text);
+      range.insertNode(node);
+      range.setStartAfter(node);
+      range.collapse(true);
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    }
+    input.dispatchEvent(new InputEvent("input", {
+      bubbles: true, composed: true, inputType: "insertText", data: text
+    }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    return { handled: true, ok: true };
+  }
 
-      if (el.isContentEditable) {
-        const sel = window.getSelection();
-        if (sel && (!sel.rangeCount || !el.contains(sel.anchorNode) || !el.contains(sel.focusNode))) {
-          const range = document.createRange();
-          range.selectNodeContents(el);
-          range.collapse(false);
-          sel.removeAllRanges();
-          sel.addRange(range);
-        }
-
-        let ok = false;
-        try { ok = document.execCommand("insertText", false, value); } catch (_) {}
-        if (!ok) {
-          const selection = window.getSelection();
-          const node = document.createTextNode(value);
-          if (selection && selection.rangeCount &&
-              el.contains(selection.anchorNode) && el.contains(selection.focusNode)) {
-            const range = selection.getRangeAt(0);
-            range.deleteContents();
-            range.insertNode(node);
-            range.setStartAfter(node);
-            range.collapse(true);
-            selection.removeAllRanges();
-            selection.addRange(range);
-          } else {
-            el.appendChild(node);
-          }
-          el.dispatchEvent(new InputEvent("input", {
-            bubbles: true, composed: true, inputType: "insertText", data: value
-          }));
-        }
-        return { handled: true };
+  async function readDownloadBlob(url) {
+    if (typeof url !== "string" || !/^(blob:|data:)/i.test(url)) {
+      throw new Error("Unsupported download URL");
+    }
+    if (/^blob:/i.test(url)) {
+      const origin = new URL(url).origin;
+      if (origin !== location.origin) throw new Error("Untrusted blob origin");
+    }
+    if (/^data:/i.test(url)) {
+      const comma = url.indexOf(",");
+      if (comma < 0 || comma > 4096) throw new Error("Invalid data URL");
+      const encodedLength = url.length - comma - 1;
+      const base64 = /;base64(?:;|$)/i.test(url.slice(0, comma));
+      if (encodedLength > MAX_DOWNLOAD_BYTES * (base64 ? 4 / 3 : 3) + 16) {
+        throw new Error("Download exceeds 25 MB");
       }
-    } catch (_) {}
-    return { handled: false };
-  };
-
-  const readDownloadBlob = async (res) => {
-    if (Number(res.headers.get("content-length")) > MAX_BLOB_BYTES) {
-      if (res.body) void res.body.cancel().catch(() => {});
-      return null;
     }
 
-    if (!res.body || typeof res.body.getReader !== "function") {
-      const blob = await res.blob();
-      return blob.size <= MAX_BLOB_BYTES ? blob : null;
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Unable to read download");
+    const declaredLength = Number(response.headers.get("content-length"));
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_DOWNLOAD_BYTES) {
+      await response.body?.cancel();
+      throw new Error("Download exceeds 25 MB");
     }
 
-    const reader = res.body.getReader();
+    if (!response.body?.getReader) {
+      const blob = await response.blob();
+      if (blob.size > MAX_DOWNLOAD_BYTES) throw new Error("Download exceeds 25 MB");
+      return blob;
+    }
+
+    const reader = response.body.getReader();
     const chunks = [];
     let size = 0;
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        const { value, done } = await reader.read();
         if (done) break;
         size += value.byteLength;
-        if (size > MAX_BLOB_BYTES) {
-          void reader.cancel().catch(() => {});
-          return null;
+        if (size > MAX_DOWNLOAD_BYTES) {
+          await reader.cancel();
+          throw new Error("Download exceeds 25 MB");
         }
-        if (value.byteLength) chunks.push(value);
+        chunks.push(value);
       }
-      return new Blob(chunks, { type: res.headers.get("content-type") || "" });
+      return new Blob(chunks, {
+        type: response.headers.get("content-type") || "application/octet-stream"
+      });
     } finally {
       reader.releaseLock();
     }
-  };
+  }
 
-  const blobToBase64 = (blob) => new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result;
-      const comma = typeof result === "string" ? result.indexOf(",") : -1;
-      if (comma < 0) reject(new Error("Invalid data URL"));
-      else resolve(result.slice(comma + 1));
-    };
-    reader.onerror = () => reject(reader.error);
-    reader.onabort = () => reject(new Error("File read aborted"));
-    reader.readAsDataURL(blob);
-  });
-
-  const handleDownloadLink = async (a) => {
-    const href = a.getAttribute("href") || "";
-    if (!/^(blob:|data:)/i.test(href)) return;
-    const filename = a.getAttribute("download") || "download.bin";
-
-    try {
-      const res = await fetch(href);
-      if (!res.ok) throw new Error("Download fetch failed");
-      const blob = await readDownloadBlob(res);
-      if (!blob) {
-        alert("文件超过 25MB，暂不支持通过应用内桥接直接保存。");
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      if (!(blob instanceof Blob) || blob.size > MAX_DOWNLOAD_BYTES) {
+        reject(new Error("Download exceeds 25 MB"));
         return;
       }
+      const reader = new FileReader();
+      reader.onerror = () => reject(reader.error || new Error("Unable to read blob"));
+      reader.onabort = () => reject(new Error("Download cancelled"));
+      reader.onload = () => {
+        const result = String(reader.result);
+        const comma = result.indexOf(",");
+        resolve(comma >= 0 ? result.slice(comma + 1) : result);
+      };
+      reader.readAsDataURL(blob);
+    });
+  }
 
-      const resp = await send({
+  let downloadBusy = false;
+
+  async function handleDownloadLink(event) {
+    if (!runtime || event.defaultPrevented || event.button > 0 ||
+        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const anchor = event.composedPath().find((node) =>
+      node instanceof HTMLAnchorElement &&
+      node.hasAttribute("download") &&
+      /^(blob:|data:)/i.test(node.getAttribute("href") || node.href || "")
+    );
+    if (!anchor) return;
+    event.preventDefault();
+    if (downloadBusy) return;
+    downloadBusy = true;
+    try {
+      const blob = await readDownloadBlob(anchor.href);
+      const base64 = await blobToBase64(blob);
+      const filename = (anchor.download || "download")
+        .replace(/[\u0000-\u001f\u007f/\\]/g, "_").slice(0, 240);
+      const response = await send({
         type: "DOWNLOAD_BASE64",
         filename,
-        mimeType: blob.type || res.headers.get("content-type") || "application/octet-stream",
-        base64Data: await blobToBase64(blob)
+        mimeType: blob.type || "application/octet-stream",
+        base64Data: base64
       });
-      if (!resp || resp.ok === false) alert("下载桥接暂不可用，请刷新页面后重试。");
+      if (!response || response.ok === false) {
+        alert("下载桥接暂不可用，请刷新页面后重试。");
+      }
     } catch (_) {
       alert("导出文件读取失败，请重试。");
+    } finally {
+      downloadBusy = false;
     }
-  };
+  }
 
-  document.addEventListener("click", (ev) => {
-    const path = ev.composedPath ? ev.composedPath() : [ev.target];
-    for (const node of path) {
-      if (!node || node.tagName !== "A" || !node.hasAttribute("download")) continue;
-      const href = node.getAttribute("href") || "";
-      if (/^(blob:|data:)/i.test(href)) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        void handleDownloadLink(node);
+  function handleMessage(message) {
+    if (!message || typeof message !== "object") return undefined;
+    switch (message.type) {
+      case "APPLY_THEME":
+      case "SET_THEME":
+        applyTheme(message.theme ?? message.payload ?? message.data ?? message);
+        return { ok: true };
+      case "APPLY_FONT_SCALE":
+      case "SET_FONT_SCALE":
+        return {
+          ok: true,
+          fontScale: applyFontScale(
+            message.fontScale ?? message.scale ?? message.payload ?? message.data
+          )
+        };
+      case "INSERT_VOICE_TEXT":
+        return insertVoiceText(message.text ?? message.payload ?? message.data ?? message);
+      default:
+        return undefined;
+    }
+  }
+
+  if (runtime?.onMessage) {
+    runtime.onMessage.addListener((message, sender) => {
+      if (sender?.id && runtime.id && sender.id !== runtime.id) return undefined;
+      try {
+        const result = handleMessage(message);
+        if (result !== undefined) return Promise.resolve(result);
+      } catch (error) {
+        return Promise.resolve({ handled: false, ok: false, error: String(error?.message || error) });
       }
-      break;
+      return undefined;
+    });
+  }
+
+  function start() {
+    if (started || !document.body) return;
+    started = true;
+    rootObserver = new MutationObserver(() => {
+      if (!syncingRoot) syncRoot();
+    });
+    syncRoot();
+    observeBody();
+    if (discoverCssVariables()) renderTheme();
+    scanFullContrast();
+
+    window.setTimeout(() => {
+      if (document.hidden) {
+        pendingFullScan = true;
+        return;
+      }
+      refreshDiscoveredVariables();
+      scanFullContrast();
+    }, 800);
+
+    window.setTimeout(refreshDiscoveredVariables, 900);
+  }
+
+  document.addEventListener("click", handleDownloadLink, true);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    refreshDiscoveredVariables();
+    if (pendingFullScan) scanFullContrast();
+    else if (pendingNodes.size) queueIncrementalScan();
+  });
+
+  window.addEventListener("load", refreshDiscoveredVariables, { once: true });
+  document.addEventListener("load", (event) => {
+    if (event.target instanceof HTMLLinkElement &&
+        event.target.relList.contains("stylesheet")) {
+      queueIncrementalScan();
     }
   }, true);
 
-  if (runtime && runtime.onMessage) {
-    runtime.onMessage.addListener((msg) => {
-      if (!msg || typeof msg !== "object") return;
-      switch (msg.type) {
-        case "APPLY_THEME":
-        case "SET_THEME":
-          applyTheme(msg.payload || msg.theme);
-          break;
-        case "APPLY_FONT_SCALE":
-        case "SET_FONT_SCALE":
-          applyFontScale();
-          break;
-        case "INSERT_VOICE_TEXT":
-          return Promise.resolve(insertVoiceText(msg.text));
-        default:
-          break;
-      }
-    });
-  }
-
-  const initialize = () => {
-    if (initialized || !document.body || !document.documentElement) return;
-    initialized = true;
-    ensureStyle(STYLE_ID, CSS);
-    applyFontScale();
-    syncDocumentTheme();
-    syncThemeColor();
-
-    const rootOptions = {
-      attributes: true,
-      attributeFilter: ["class", "data-theme"],
-      subtree: false
-    };
-    rootObserver.observe(document.documentElement, rootOptions);
-    rootObserver.observe(document.body, rootOptions);
-    domObserver.observe(document.body, { childList: true, subtree: true });
-
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden) discardPending();
-      else if (fullScanDeferred) scanFullContrast();
-    });
-
-    scanFullContrast();
-  };
-
-  ensureStyle(STYLE_ID, CSS);
   applyFontScale();
-  try {
-    const cached = localStorage.getItem(THEME_KEY);
-    if (cached) {
-      const theme = normalizeTheme(JSON.parse(cached));
-      if (theme) {
-        currentTheme = theme;
-        themeSignature = JSON.stringify(theme);
-        currentThemeCSS = themeCSS(theme);
-        syncDocumentTheme();
-        syncThemeColor();
-      }
-    }
-  } catch (_) {}
+  const cachedTheme = readStorage([THEME_KEY, "ais-theme", "ais_theme"]);
+  if (cachedTheme && typeof cachedTheme === "object" && typeof cachedTheme.isLight === "boolean") {
+    applyTheme(cachedTheme, { persist: false, scan: false });
+  }
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initialize, { once: true });
+    document.addEventListener("DOMContentLoaded", start, { once: true });
   } else {
-    initialize();
+    start();
   }
+
   send({ type: "BRIDGE_READY" }).then((response) => {
     if (!response || typeof response !== "object") return;
     if (response.theme) applyTheme(response.theme);
     if (response.fontScale !== undefined) applyFontScale();
-  }).catch(() => {});
+  });
 })();
