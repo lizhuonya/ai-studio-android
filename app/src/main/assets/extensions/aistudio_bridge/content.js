@@ -52,11 +52,12 @@
   const EXCLUDED_TREE = `:is(${EXCLUDED}),:is(${EXCLUDED}) *`;
   const FONT_EXCLUDED = [
     "pre", "code", "kbd", "samp", ".hljs", ".token",
-    ".material-icons", '[class*="material-icons"]',
+    "mat-icon", ".material-icons", ".material-icons-outlined",
+    ".material-icons-round", ".material-icons-sharp",
+    '[class*="material-icons"]',
     ".material-symbols-outlined", ".material-symbols-rounded", ".material-symbols-sharp",
-    '[class*="material-symbols"]', ".google-symbols",
-    '[class*="symbol"]', '[class*="icon"]',
-    "svg", "math"
+    '[class*="material-symbols"]', ".google-symbols", '[class*="google-symbols"]',
+    "svg", "math", ".katex"
   ].join(",");
   const FONT_EXCLUDED_TREE =
     `:is(${FONT_EXCLUDED}),:is(${FONT_EXCLUDED}) *`;
@@ -74,12 +75,26 @@ body {
   padding-bottom: env(safe-area-inset-bottom, 0px);
   overscroll-behavior-x: none;
 }
-:is(body, p, li, blockquote, textarea, input, [contenteditable="true"], ms-text-chunk, .model-response-text, .user-prompt-container, .turn-content, .chat-container):not(${FONT_EXCLUDED_TREE}) {
+:is(body, p, li, blockquote, textarea, input, [contenteditable="true"], ms-text-chunk, ms-cmark-node, .model-response-text, .user-prompt-container, .turn-content, .chat-container):not(${FONT_EXCLUDED_TREE}) {
   font-family: "Google Sans", "Roboto", "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "MiSans", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
   font-size-adjust: none !important;
 }
-:is(ms-text-chunk, .model-response-text, .user-prompt-container) :is(p, span, div):not(${FONT_EXCLUDED_TREE}) {
+:is(ms-text-chunk, ms-cmark-node, .model-response-text, .user-prompt-container, .turn-content) :is(p, span, div, li, blockquote, em, strong, sub, sup):not(${FONT_EXCLUDED_TREE}) {
+  font-family: inherit;
   font-size-adjust: none !important;
+}
+/* 还原被 AI Studio Markdown 误将成对波浪号 ~...~ 解析为 HTML 下标 <sub> 的中文句子（保留 H2O 等真实短公式下标） */
+sub[data-ais-fake-sub="1"] {
+  font-size: inherit !important;
+  line-height: inherit !important;
+  vertical-align: baseline !important;
+  position: static !important;
+  top: auto !important;
+  bottom: auto !important;
+}
+sub[data-ais-fake-sub="1"]::before,
+sub[data-ais-fake-sub="1"]::after {
+  content: "~";
 }
 * { scrollbar-width: thin; }
 ::-webkit-scrollbar { width: 4px; height: 4px; }
@@ -789,20 +804,47 @@ textarea::placeholder, input::placeholder {
     if (pendingNodes.size < MAX_PENDING) pendingNodes.add(node);
   }
 
+  function markFakeSub(sub) {
+    if (!sub || sub.getAttribute("data-ais-fake-sub") === "1") return;
+    if (sub.closest(".katex, math, pre, code, .hljs, .token")) return;
+    const text = (sub.textContent || "").trim();
+    if (!text) return;
+    if (/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(text) || text.length >= 4) {
+      sub.setAttribute("data-ais-fake-sub", "1");
+    }
+  }
+
+  function fixFakeSubscripts(root) {
+    if (!root || root.nodeType !== Node.ELEMENT_NODE) return;
+    if (root.tagName === "SUB") {
+      markFakeSub(root);
+      return;
+    }
+    if (root.tagName === "PRE" || root.tagName === "CODE" || root.tagName === "SCRIPT" || root.tagName === "STYLE") {
+      return;
+    }
+    const subs = root.getElementsByTagName("sub");
+    for (let i = 0; i < subs.length; i++) {
+      markFakeSub(subs[i]);
+    }
+  }
+
   function observeBody() {
     if (!document.body || observedBody === document.body) return;
     observedBody = document.body;
     domObserver?.disconnect();
     domObserver = new MutationObserver((records) => {
-      if (document.hidden) return;
       for (const record of records) {
-        if (pendingNodes.size >= MAX_PENDING) break;
         for (const node of record.addedNodes) {
-          collectNode(node);
-          if (pendingNodes.size >= MAX_PENDING) break;
+          if (node.nodeType === Node.ELEMENT_NODE) {
+            fixFakeSubscripts(node);
+            if (!document.hidden && pendingNodes.size < MAX_PENDING) {
+              collectNode(node);
+            }
+          }
         }
       }
-      if (pendingNodes.size || document.styleSheets.length !== lastSheetCount) {
+      if (!document.hidden && (pendingNodes.size || document.styleSheets.length !== lastSheetCount)) {
         queueIncrementalScan();
       }
     });
@@ -1043,10 +1085,12 @@ textarea::placeholder, input::placeholder {
     });
     syncRoot();
     observeBody();
+    fixFakeSubscripts(document.body);
     if (discoverCssVariables()) renderTheme();
     scanFullContrast();
 
     window.setTimeout(() => {
+      fixFakeSubscripts(document.body);
       if (document.hidden) {
         pendingFullScan = true;
         return;
