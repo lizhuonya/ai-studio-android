@@ -89,6 +89,23 @@ class ControlSheetDialog(
         }
     }
 
+    fun refreshBadge() {
+        val b = binding ?: return
+        if (dialog?.isShowing == true) {
+            b.tvKernelBadge.text = callbacks.getBadgeText()
+        }
+    }
+
+    private fun themedAlertDialogBuilder(): AlertDialog.Builder {
+        val theme = AppThemeManager.resolve(activity, prefs.themeId)
+        val styleRes = if (theme.isLight) {
+            androidx.appcompat.R.style.Theme_AppCompat_Light_Dialog_Alert
+        } else {
+            androidx.appcompat.R.style.Theme_AppCompat_Dialog_Alert
+        }
+        return AlertDialog.Builder(activity, styleRes)
+    }
+
     private val themeIds = listOf(
         AppThemeManager.THEME_STARLIGHT,
         AppThemeManager.THEME_AMOLED,
@@ -291,7 +308,7 @@ class ControlSheetDialog(
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ))
         }
-        val dlg = AlertDialog.Builder(activity)
+        val dlg = themedAlertDialogBuilder()
             .setTitle("打开链接")
             .setView(container)
             .setNegativeButton(android.R.string.cancel, null)
@@ -339,7 +356,7 @@ class ControlSheetDialog(
     }
 
     private fun showClearDataConfirm() {
-        val dlg = AlertDialog.Builder(activity)
+        val dlg = themedAlertDialogBuilder()
             .setTitle("清除登录态")
             .setMessage("这将清除全部 Cookie、缓存与 Google 登录状态，需要重新登录。")
             .setNegativeButton(android.R.string.cancel, null)
@@ -431,10 +448,12 @@ class ControlSheetDialog(
         stylePill(b.pillFontStandard, surfaceAlt, textPrimary, outline)
         stylePill(b.pillFontComfortable, surfaceAlt, textPrimary, outline)
 
-        styleSwitch(b.switchKeepAlive, accent, surface, outline)
-        styleSwitch(b.switchDesktopMode, accent, surface, outline)
-        styleSwitch(b.switchKeepScreenOn, accent, surface, outline)
-        styleSwitch(b.switchFabAutoDock, accent, surface, outline)
+        val switchTrackOff = if (theme.isLight) Color.parseColor("#E2E7F0") else surface
+        val switchThumbOff = if (theme.isLight) Color.parseColor("#8C96A8") else textSecondary
+        styleSwitch(b.switchKeepAlive, accent, switchTrackOff, switchThumbOff, textPrimary, outline)
+        styleSwitch(b.switchDesktopMode, accent, switchTrackOff, switchThumbOff, textPrimary, outline)
+        styleSwitch(b.switchKeepScreenOn, accent, switchTrackOff, switchThumbOff, textPrimary, outline)
+        styleSwitch(b.switchFabAutoDock, accent, switchTrackOff, switchThumbOff, textPrimary, outline)
 
         b.div1.setBackgroundColor(divider)
         b.div2.setBackgroundColor(divider)
@@ -470,8 +489,9 @@ class ControlSheetDialog(
                 pill.background = rippleBg(accent, 999f, null, ripple)
                 pill.setTextColor(theme.onAccent)
             } else {
-                pill.background = rippleBg(surfaceAlt, 999f, outline, ripple)
-                pill.setTextColor(textPrimary)
+                // 未选中分段保持透明无描边，消除外框内嵌双描边杂乱感
+                pill.background = rippleBg(Color.TRANSPARENT, 999f, null, ripple)
+                pill.setTextColor(theme.textSecondary)
             }
         }
 
@@ -488,8 +508,8 @@ class ControlSheetDialog(
                 pill.background = rippleBg(accent, 999f, null, ripple)
                 pill.setTextColor(theme.onAccent)
             } else {
-                pill.background = rippleBg(surfaceAlt, 999f, outline, ripple)
-                pill.setTextColor(textPrimary)
+                pill.background = rippleBg(Color.TRANSPARENT, 999f, null, ripple)
+                pill.setTextColor(theme.textSecondary)
             }
         }
     }
@@ -558,16 +578,36 @@ class ControlSheetDialog(
         return RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask)
     }
 
-    private fun styleSwitch(sw: MaterialSwitch, accent: Int, trackOff: Int, outline: Int) {
-        sw.thumbTintList = android.content.res.ColorStateList.valueOf(accent)
+    private fun styleSwitch(
+        sw: MaterialSwitch,
+        accent: Int,
+        trackOff: Int,
+        thumbOff: Int,
+        textColor: Int,
+        outline: Int
+    ) {
+        sw.setTextColor(textColor)
+        sw.thumbTintList = android.content.res.ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf()
+            ),
+            intArrayOf(accent, thumbOff)
+        )
         sw.trackTintList = android.content.res.ColorStateList(
             arrayOf(
                 intArrayOf(android.R.attr.state_checked),
                 intArrayOf()
             ),
-            intArrayOf(withAlpha(accent, 0.45f), trackOff)
+            intArrayOf(withAlpha(accent, 0.36f), trackOff)
         )
-        sw.trackDecorationTintList = android.content.res.ColorStateList.valueOf(outline)
+        sw.trackDecorationTintList = android.content.res.ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf()
+            ),
+            intArrayOf(withAlpha(accent, 0.55f), outline)
+        )
     }
 
     private fun roundedBg(color: Int, alpha: Float, radiusDp: Float, strokeColor: Int? = null): GradientDrawable {
@@ -575,8 +615,9 @@ class ControlSheetDialog(
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radiusDp * density
-            setColor(withAlpha(color, alpha))
-            if (strokeColor != null) {
+            // 透明色绝不可被 withAlpha(alpha=1f) 改写为 #FF000000 纯黑
+            setColor(if (color == Color.TRANSPARENT) Color.TRANSPARENT else withAlpha(color, alpha))
+            if (strokeColor != null && strokeColor != Color.TRANSPARENT) {
                 setStroke((1f * density).toInt().coerceAtLeast(1), strokeColor)
             }
         }

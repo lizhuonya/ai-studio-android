@@ -35,7 +35,8 @@
 
   function queryAiStudioTabs() {
     try {
-      const p = browser.tabs.query({ url: AI_STUDIO_URL_PATTERN });
+      // GeckoView 134 下 tabs.query({ url }) 可能返回空数组，改为全量查询并由 content.js 的 host 守卫过滤
+      const p = browser.tabs.query({});
       if (p && typeof p.then === "function") {
         return p.then(function (tabs) {
           return Array.isArray(tabs) ? tabs : [];
@@ -128,12 +129,19 @@
       if (type === "SET_THEME") {
         const payload = message.payload || {};
         cachedTheme = {
+          id: typeof payload.id === "string" ? payload.id : "",
           isLight: !!payload.isLight,
           bg: typeof payload.bg === "string" ? payload.bg : "",
           surface: typeof payload.surface === "string" ? payload.surface : "",
+          card: typeof payload.card === "string" ? payload.card : "",
           border: typeof payload.border === "string" ? payload.border : "",
-          accent: typeof payload.accent === "string" ? payload.accent : ""
+          accent: typeof payload.accent === "string" ? payload.accent : "",
+          textPrimary: typeof payload.textPrimary === "string" ? payload.textPrimary : "",
+          textSecondary: typeof payload.textSecondary === "string" ? payload.textSecondary : ""
         };
+        if (browser.storage && browser.storage.local) {
+          browser.storage.local.set({ cachedTheme: cachedTheme }).catch(function () {});
+        }
         broadcastToAiStudioTabs({
           type: "APPLY_THEME",
           payload: cachedTheme
@@ -145,6 +153,9 @@
         const factor = Number(message.factor);
         if (!isFinite(factor) || factor <= 0) return;
         cachedFontScale = factor;
+        if (browser.storage && browser.storage.local) {
+          browser.storage.local.set({ cachedFontScale: cachedFontScale }).catch(function () {});
+        }
         broadcastToAiStudioTabs({
           type: "APPLY_FONT_SCALE",
           factor: cachedFontScale
@@ -281,7 +292,18 @@
         const tabId = getTabIdFromSender(sender);
         pushStateToTab(tabId);
         sendToNative({ type: "READY" });
-        return Promise.resolve({ ok: true });
+        return Promise.resolve({
+          ok: true,
+          theme: cachedTheme,
+          fontScale: cachedFontScale
+        });
+      }
+
+      if (type === "GET_STATE") {
+        return Promise.resolve({
+          theme: cachedTheme,
+          fontScale: cachedFontScale
+        });
       }
 
       if (type === "DOWNLOAD_BASE64") {
@@ -317,6 +339,17 @@
           }
         });
       } catch (e) {}
+
+      if (browser.storage && browser.storage.local) {
+        browser.storage.local.get(["cachedTheme", "cachedFontScale"]).then(function (res) {
+          if (res && res.cachedTheme && typeof res.cachedTheme === "object" && !cachedTheme) {
+            cachedTheme = res.cachedTheme;
+          }
+          if (res && typeof res.cachedFontScale === "number" && cachedFontScale === null) {
+            cachedFontScale = res.cachedFontScale;
+          }
+        }).catch(function () {});
+      }
 
       connectNative();
     } catch (e) {}

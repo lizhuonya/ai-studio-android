@@ -11,6 +11,7 @@
   "permissions": [
     "nativeMessaging",
     "geckoViewAddons",
+    "storage",
     "tabs",
     "https://aistudio.google.com/*"
   ],

@@ -22,10 +22,16 @@ class StudioBridge(
         private const val VOICE_TIMEOUT_MS = 2500L
     }
 
-    var statusSummary: String = "适配桥接初始化中"
+    var statusSummary: String = "桥接初始化中"
         private set
 
     var onPageStateChanged: ((title: String, url: String) -> Unit)? = null
+    var onStatusChanged: ((status: String) -> Unit)? = null
+
+    private fun updateStatus(next: String) {
+        statusSummary = next
+        mainHandler.post { onStatusChanged?.invoke(next) }
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val downloadExecutor = Executors.newSingleThreadExecutor()
@@ -53,21 +59,21 @@ class StudioBridge(
                             connectPort(installedExt, onReady)
                         } else {
                             installed = false
-                            statusSummary = "适配桥接挂载返回空"
+                            updateStatus("桥接挂载为空")
                             onReady?.let { mainHandler.post(it) }
                         }
                     },
                     { error ->
                         installed = false
                         Log.e(TAG, "installBuiltIn failed", error)
-                        statusSummary = "适配桥接安装失败"
+                        updateStatus("桥接安装失败")
                         onReady?.let { mainHandler.post(it) }
                     }
                 )
         } catch (t: Throwable) {
             installed = false
             Log.e(TAG, "install threw", t)
-            statusSummary = "适配桥接安装异常"
+            updateStatus("桥接安装异常")
             onReady?.let { mainHandler.post(it) }
         }
     }
@@ -75,10 +81,13 @@ class StudioBridge(
     private fun connectPort(extension: WebExtension, onReady: (() -> Unit)?) {
         try {
             extension.setMessageDelegate(messageDelegate, NATIVE_APP_NAME)
-            statusSummary = "适配桥接已就绪"
+            // 仅在真正收到 onConnect(port) 或 READY 时才标记已连接，避免谎报就绪
+            if (nativePort == null) {
+                updateStatus("等待页面连接")
+            }
         } catch (t: Throwable) {
             installed = false
-            statusSummary = "适配桥接注册失败"
+            updateStatus("桥接注册失败")
             Log.e(TAG, "setMessageDelegate failed", t)
         }
         onReady?.let { mainHandler.post(it) }
@@ -93,7 +102,7 @@ class StudioBridge(
             if (nativePort === port) {
                 nativePort = null
             }
-            statusSummary = "适配桥接已断开"
+            updateStatus("桥接已断开")
         }
     }
 
@@ -101,7 +110,9 @@ class StudioBridge(
         override fun onConnect(port: WebExtension.Port) {
             nativePort = port
             port.setDelegate(portDelegate)
-            statusSummary = "适配桥接已连接"
+            updateStatus("桥接已连接")
+            pushCurrentTheme()
+            pushFontScale(prefs.fontScaleMode)
         }
 
         override fun onMessage(
@@ -128,8 +139,8 @@ class StudioBridge(
 
         val type = json.optString("type", "")
         when (type) {
-            "READY" -> {
-                statusSummary = "适配桥接已就绪"
+            "BRIDGE_CONNECTED", "READY" -> {
+                updateStatus("桥接已连接")
                 pushCurrentTheme()
                 pushFontScale(prefs.fontScaleMode)
             }

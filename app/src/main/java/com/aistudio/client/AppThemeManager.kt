@@ -199,18 +199,22 @@ object AppThemeManager {
 
     fun toWebPayload(palette: ThemePalette): JSONObject {
         val json = JSONObject()
+        json.put("id", palette.id)
         json.put("isLight", palette.isLight)
         json.put("bg", palette.webBgHex)
         json.put("surface", palette.webSurfaceHex)
+        json.put("card", hex(palette.cardBg))
         json.put("border", palette.webBorderHex)
         json.put("accent", palette.webAccentHex)
+        json.put("textPrimary", hex(palette.textPrimary))
+        json.put("textSecondary", hex(palette.textSecondary))
         return json
     }
 
     fun fontFactor(mode: String): Float {
         return when (mode) {
-            FONT_COMPACT -> 0.90f
-            FONT_COMFORTABLE -> 1.12f
+            FONT_COMPACT -> 0.86f
+            FONT_COMFORTABLE -> 1.18f
             FONT_STANDARD -> 1.0f
             else -> 1.0f
         }

@@ -361,9 +361,12 @@ class MainActivity : AppCompatActivity() {
 
         studioBridge = sharedBridge(applicationContext, prefs).apply {
             onPageStateChanged = { title, url ->
-                if (url.isNotBlank()) currentUrl = url
+                if (url.isNotBlank() && isHttpUrl(url)) currentUrl = url
                 val label = title.ifBlank { "AI Studio 后台保活运行中" }
                 KeepAliveService.updateStatus(this@MainActivity, label)
+            }
+            onStatusChanged = {
+                controlSheet?.refreshBadge()
             }
         }
 
@@ -1142,6 +1145,7 @@ class MainActivity : AppCompatActivity() {
                     studioBridge.pushCurrentTheme()
                 }
                 override fun onFontScaleChanged(fontMode: String) {
+                    applyFontScale(fontMode)
                     studioBridge.pushFontScale(fontMode)
                 }
                 override fun onKeepAliveToggled(enabled: Boolean) {
@@ -1183,6 +1187,17 @@ class MainActivity : AppCompatActivity() {
         sheet.show()
     }
 
+    private fun applyFontScale(mode: String = prefs.fontScaleMode) {
+        val runtime = runtimeInstance ?: return
+        val factor = AppThemeManager.fontFactor(mode)
+        try {
+            runtime.settings.automaticFontSizeAdjustment = false
+            runtime.settings.fontSizeFactor = factor
+        } catch (e: Exception) {
+            Log.w(TAG, "applyFontScale failed: ${e.message}")
+        }
+    }
+
     private fun applyActiveTheme() {
         val palette = AppThemeManager.resolve(this, prefs.themeId)
         AppThemeManager.applyToWindow(this, palette)
@@ -1190,6 +1205,19 @@ class MainActivity : AppCompatActivity() {
         binding.popupHeader.setBackgroundColor(palette.cardBg)
         binding.popupTitle.setTextColor(palette.textPrimary)
         binding.btnClosePopup.setTextColor(palette.accent)
+        // 同步 GeckoView 原生深浅色偏好（驱动 prefers-color-scheme）与字体缩放因子
+        runtimeInstance?.let { runtime ->
+            try {
+                runtime.settings.preferredColorScheme = if (palette.isLight) {
+                    GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
+                } else {
+                    GeckoRuntimeSettings.COLOR_SCHEME_DARK
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "setPreferredColorScheme failed: ${e.message}")
+            }
+        }
+        applyFontScale(prefs.fontScaleMode)
         // 同步悬浮球配色，避免「浅纸/壁纸」主题下仍保持深色硬编码
         val fabBg = android.graphics.drawable.GradientDrawable().apply {
             shape = android.graphics.drawable.GradientDrawable.OVAL
@@ -1426,6 +1454,7 @@ class MainActivity : AppCompatActivity() {
         controlSheet = null
         if (::studioBridge.isInitialized) {
             studioBridge.onPageStateChanged = null
+            studioBridge.onStatusChanged = null
         }
         activeAndroidPerm?.callback?.reject()
         activeAndroidPerm = null
@@ -1475,12 +1504,14 @@ class MainActivity : AppCompatActivity() {
                 val again = runtimeInstance
                 if (again != null) return again
                 val appContext = context.applicationContext
-                val theme = AppThemeManager.resolve(appContext, AppPrefs(appContext).themeId)
+                val prefs = AppPrefs(appContext)
+                val theme = AppThemeManager.resolve(appContext, prefs.themeId)
                 val settings = GeckoRuntimeSettings.Builder()
                     .javaScriptEnabled(true)
                     .preferredColorScheme(if (theme.isLight) GeckoRuntimeSettings.COLOR_SCHEME_LIGHT else GeckoRuntimeSettings.COLOR_SCHEME_DARK)
                     .locales(arrayOf("en-US", "zh-CN"))
-                    .automaticFontSizeAdjustment(true)
+                    .automaticFontSizeAdjustment(false)
+                    .fontSizeFactor(AppThemeManager.fontFactor(prefs.fontScaleMode))
                     .build()
                 val runtime = GeckoRuntime.create(appContext, settings)
                 runtimeInstance = runtime
