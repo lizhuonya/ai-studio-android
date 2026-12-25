@@ -470,9 +470,6 @@ class ControlSheetDialog(
     private fun applySelectionState(b: DialogControlSheetBinding) {
         val theme = AppThemeManager.resolve(activity, prefs.themeId)
         val accent = theme.accent
-        val surfaceAlt = theme.cardBg
-        val textPrimary = theme.textPrimary
-        val outline = theme.cardStroke
 
         val ripple = if (theme.isLight) Color.argb(30, 0, 0, 0) else Color.argb(46, 255, 255, 255)
         val themePills = mapOf(

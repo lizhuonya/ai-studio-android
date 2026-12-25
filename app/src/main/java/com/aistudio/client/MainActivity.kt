@@ -1191,6 +1191,7 @@ class MainActivity : AppCompatActivity() {
         val runtime = runtimeInstance ?: return
         val factor = AppThemeManager.fontFactor(mode)
         try {
+            runtime.settings.fontInflationEnabled = false
             runtime.settings.automaticFontSizeAdjustment = false
             runtime.settings.fontSizeFactor = factor
         } catch (e: Exception) {
@@ -1509,11 +1510,12 @@ class MainActivity : AppCompatActivity() {
                 val settings = GeckoRuntimeSettings.Builder()
                     .javaScriptEnabled(true)
                     .preferredColorScheme(if (theme.isLight) GeckoRuntimeSettings.COLOR_SCHEME_LIGHT else GeckoRuntimeSettings.COLOR_SCHEME_DARK)
-                    .locales(arrayOf("en-US", "zh-CN"))
+                    .locales(arrayOf("zh-CN", "zh", "en-US"))
                     .automaticFontSizeAdjustment(false)
                     .fontSizeFactor(AppThemeManager.fontFactor(prefs.fontScaleMode))
                     .build()
                 val runtime = GeckoRuntime.create(appContext, settings)
+                runtime.settings.fontInflationEnabled = false
                 runtimeInstance = runtime
                 return runtime
             }

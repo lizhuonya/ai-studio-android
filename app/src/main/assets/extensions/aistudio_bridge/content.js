@@ -31,12 +31,26 @@
   };
 
   const CSS = `
-html, body { max-width: 100vw; overflow-x: hidden; }
-html { -webkit-text-size-adjust: 100%; }
+html, body {
+  max-width: 100vw;
+  overflow-x: hidden;
+  -webkit-text-size-adjust: none !important;
+  text-size-adjust: none !important;
+  font-size-adjust: none !important;
+}
 body {
   min-height: 100dvh;
   padding-bottom: env(safe-area-inset-bottom, 0px);
   overscroll-behavior-x: none;
+}
+/* 统一中英文无衬线回退字体栈，防止 GeckoView 混用 CJK 度量导致同一行汉字大小不一；严格避开图标字体与代码字体 */
+:is(body, p, li, blockquote, textarea, input, [contenteditable="true"], ms-text-chunk, .model-response-text, .user-prompt-container, .turn-content, .chat-container):not(pre):not(code):not(kbd):not(samp):not(.hljs):not(.token):not(.material-icons):not(.material-symbols-outlined):not(.material-symbols-rounded):not(.google-symbols):not([class*="symbol"]):not([class*="icon"]) {
+  font-family: "Google Sans", "Roboto", "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "MiSans", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
+  font-size-adjust: none !important;
+}
+/* 防止流式渲染或富文本粘贴片段在气泡内出现字号/基线撕裂 */
+:is(ms-text-chunk, .model-response-text, .user-prompt-container) :is(p, span, div):not(pre):not(code):not(.hljs):not(.token):not(.material-icons):not(.material-symbols-outlined):not(.material-symbols-rounded):not(.google-symbols):not([class*="symbol"]):not([class*="icon"]) {
+  font-size-adjust: none !important;
 }
 * { scrollbar-width: thin; }
 ::-webkit-scrollbar { width: 4px; height: 4px; }
