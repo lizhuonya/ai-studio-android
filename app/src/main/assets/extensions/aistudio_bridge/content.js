@@ -45,7 +45,8 @@
   const BUTTON = [
     "button", '[role="button"]', "a[href]", "summary",
     "mat-button", "mat-icon-button", ".mdc-button",
-    ".mat-mdc-button", ".mat-mdc-icon-button"
+    ".mat-mdc-button", ".mat-mdc-icon-button",
+    "ms-run-button", ".run-button", "mat-progress-spinner", "mat-spinner"
   ].join(",");
 
   const EXCLUDED = `${SKIP},${BUTTON}`;
@@ -75,11 +76,11 @@ body {
   padding-bottom: env(safe-area-inset-bottom, 0px);
   overscroll-behavior-x: none;
 }
-:is(body, p, li, blockquote, textarea, input, [contenteditable="true"], ms-text-chunk, ms-cmark-node, .model-response-text, .user-prompt-container, .turn-content, .chat-container):not(${FONT_EXCLUDED_TREE}) {
+:is(body, p, li, blockquote, textarea, input, [contenteditable="true"], ms-autosize-textarea, ms-text-chunk, ms-cmark-node, .model-response-text, .user-prompt-container, .turn-content, .chat-container):not(${FONT_EXCLUDED_TREE}) {
   font-family: "Google Sans", "Roboto", "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "MiSans", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
   font-size-adjust: none !important;
 }
-:is(ms-text-chunk, ms-cmark-node, .model-response-text, .user-prompt-container, .turn-content) :is(p, span, div, li, blockquote, em, strong, sub, sup):not(${FONT_EXCLUDED_TREE}) {
+:is(ms-autosize-textarea, ms-text-chunk, ms-cmark-node, .model-response-text, .user-prompt-container, .turn-content) :is(p, span, div, li, blockquote, em, strong, sub, sup, textarea):not(${FONT_EXCLUDED_TREE}) {
   font-family: inherit;
   font-size-adjust: none !important;
 }
@@ -105,6 +106,20 @@ sub[data-ais-fake-sub="1"]::after {
   max-width: 100vw !important;
   max-height: 100dvh;
 }
+html.ais-editing-history-turn ms-prompt-input-wrapper,
+html.ais-editing-history-turn footer:has(ms-prompt-input-wrapper),
+html.ais-editing-history-turn .prompt-input-wrapper-container:has(ms-prompt-input-wrapper),
+html.ais-editing-history-turn .bottom-container:has(ms-prompt-input-wrapper),
+html.ais-editing-history-turn [data-ais-edit-hidden="1"] {
+  display: none !important;
+}
+:is(ms-chat-turn, ms-prompt-chunk, ms-text-chunk, ms-chunk-editor, .chat-turn-container, .turn-content) :is(ms-autosize-textarea, textarea):not(ms-prompt-input-wrapper *) {
+  max-height: none !important;
+}
+:is(ms-chat-turn, ms-prompt-chunk, ms-text-chunk, ms-chunk-editor, .chat-turn-container, .turn-content) textarea:not(ms-prompt-input-wrapper *) {
+  overflow-y: auto !important;
+  box-sizing: border-box !important;
+}
 `;
 
   const discoveredVarRoles = new Map();
@@ -126,6 +141,9 @@ sub[data-ais-fake-sub="1"]::after {
   let domObserver = null;
   let observedBody = null;
   let rasterContext = null;
+  let activeHistoryEditor = null;
+  let historyEditExitTimer = null;
+  let historyEditScrollTimer = null;
 
   function send(message) {
     if (!runtime) return Promise.resolve(null);
@@ -293,24 +311,26 @@ sub[data-ais-fake-sub="1"]::after {
         ? "#10131A" : "#FFFFFF");
     t.accentContainer = safeColor(source.accentContainer) ||
       mix(t.surface, t.accent, isLight ? 0.16 : 0.22);
+    t.inverseSurface = safeColor(source.inverseSurface) || t.textPrimary;
+    t.inverseOnSurface = safeColor(source.inverseOnSurface) || (isLight ? "#FFFFFF" : t.bg);
     return t;
   }
 
   function classifyVarName(name) {
     if (typeof name !== "string" || !/^--[a-zA-Z0-9_-]+$/.test(name)) return null;
     const n = name.toLowerCase();
+    if (/inverse-on-surface/.test(n)) return "inverseOnSurface";
+    if (/(inverse-surface|surface-inverse)/.test(n)) return "inverseSurface";
     if (/(error|danger|success|warn|warning|green|red|yellow|orange|pink|purple|cyan|teal|amber|blue|font|size|radius|space|gap|pad|margin|width|height|z-index|duration|ease|shadow|opacity|blur|line-height|weight|letter|transition|delay|index|scale|icon|elevation|motion|shape|state-layer-opacity|scrollbar)/.test(n)) {
       return null;
     }
     if (/(on-primary-container|on-accent-container|on-secondary-container)/.test(n)) {
       return "textPrimary";
     }
-    if (/(on-primary|on-accent|primary-foreground|accent-foreground|inverse-on-surface)/.test(n)) {
+    if (/(on-primary|on-accent|primary-foreground|accent-foreground)/.test(n)) {
       return "onAccent";
     }
-    if (/(primary-container|accent-container|secondary-container|selected-container|selected-bg|active-bg|tonal-container)/.test(n)) {
-      return "accentContainer";
-    }
+    if (/(button|btn|run-button|stop-button|fab|spinner|progress)/.test(n)) return null;
     if (/(^--(color-v3-|mat-sys-|gm3-sys-color-|mdc-theme-|sys-color-|color-)?(primary|accent|link|focus-ring)$|brand-primary|theme-accent|caret-color)/.test(n)) {
       return "accent";
     }
@@ -319,6 +339,12 @@ sub[data-ais-fake-sub="1"]::after {
     }
     if (/(on-surface|on-background|foreground|^--(color-v3-|color-)?text$|text-primary|text-main|ink-color)/.test(n)) {
       return "textPrimary";
+    }
+    if (/(text|foreground|fg|ink|label|placeholder|hint|title|caption|stroke|fill|caret|cursor)/.test(n)) {
+      return null;
+    }
+    if (/(primary-container|accent-container|secondary-container|selected-container|selected-bg|active-bg|tonal-container)/.test(n)) {
+      return "accentContainer";
     }
     if (/(outline-var|outline-variant|outline|border|divider|separator|stroke|hairline)/.test(n)) {
       return "border";
@@ -329,10 +355,10 @@ sub[data-ais-fake-sub="1"]::after {
     if (/(surface-container-highest|container-highest|surface-highest|surface-bright|hover-bg|elevated-high|bg-highest)/.test(n)) {
       return "surfaceHighest";
     }
-    if (/(surface-container-high|container-high|surface-high|surface-variant|surface-var|prompt-bg|composer|input-bg|user-turn|bubble|popover|dialog|menu|tooltip|well|chip-container)/.test(n)) {
+    if (/(surface-container-high|container-high|surface-high|surface-variant|surface-var|prompt-bg|input-bg|chip-container|(composer|user-turn|bubble|popover|dialog|menu|tooltip|well)-(bg|background|surface|container))/.test(n)) {
       return "surfaceHigh";
     }
-    if (/(surface-container-low|surface-container|surface-low|card|panel|sidebar|drawer|nav-bg|bg-secondary)/.test(n)) {
+    if (/(surface-container-low|surface-container|surface-low|nav-bg|bg-secondary|(card|panel|sidebar|drawer)-(bg|background|surface|container))/.test(n)) {
       return "surface";
     }
     return null;
@@ -426,7 +452,9 @@ sub[data-ais-fake-sub="1"]::after {
       ],
       border: ["outline", "outline-var", "outline-variant", "border", "divider"],
       accent: ["primary", "accent", "link", "focus-ring"],
-      onAccent: ["on-primary", "on-accent", "inverse-on-surface"],
+      onAccent: ["on-primary", "on-accent"],
+      inverseSurface: ["inverse-surface"],
+      inverseOnSurface: ["inverse-on-surface"],
       accentContainer: ["primary-container", "accent-container", "secondary-container"],
       textPrimary: [
         "on-surface", "on-background", "text", "text-primary",
@@ -465,6 +493,10 @@ sub[data-ais-fake-sub="1"]::after {
     for (const [name, role] of variables) {
       if (t[role]) declarations.push(`${name}: ${t[role]} !important;`);
     }
+    const runButton = ':is(ms-run-button button, button.run-button, ms-prompt-input-wrapper button.run-button, ms-prompt-input-wrapper button[type="submit"])';
+    const disabled = ':is(:disabled, [disabled], [aria-disabled="true"])';
+    const stopButton = `:is(ms-run-button.stoppable button, ${runButton}:is(.stoppable, [aria-label*="Stop" i], [aria-label*="停止"], :has(mat-progress-spinner), :has(mat-spinner), :has(.stop-icon), :has(svg circle)))`;
+    const progressCircle = ":is(svg circle, mat-progress-spinner circle, mat-spinner circle, .mdc-circular-progress__indeterminate-circle-graphic)";
 
     return `
 :root, html, body, ms-app, app-root, .dark-theme, .light-theme,
@@ -504,6 +536,45 @@ input[type="text"], input[type="search"], input:not([type]))
 textarea::placeholder, input::placeholder {
   color: ${t.textSecondary} !important;
   opacity: 0.82 !important;
+}
+${runButton}:where(:not(:disabled):not([disabled]):not([aria-disabled="true"]):not(.stoppable)) {
+  background-color: ${t.accent} !important;
+  color: ${t.onAccent} !important;
+  border-color: ${t.accent} !important;
+}
+${runButton}:where(${disabled}:not(.stoppable)) {
+  background-color: ${t.surfaceHighest} !important;
+  color: ${t.textSecondary} !important;
+  border-color: ${t.border} !important;
+}
+${runButton} :is(span, div, .label, .run-button-label, .mdc-button__label, mat-icon) {
+  color: inherit !important;
+  background-color: transparent !important;
+  visibility: visible !important;
+}
+${runButton} :is(.label, .run-button-label, .mdc-button__label, mat-icon) {
+  opacity: 1 !important;
+}
+${runButton} svg {
+  color: inherit !important;
+  visibility: visible !important;
+}
+${runButton} ${progressCircle} {
+  stroke: currentColor !important;
+}
+${runButton} svg :is(path, rect, polygon):not([fill="none"]) {
+  fill: currentColor !important;
+}
+${runButton} svg :is(path, line)[stroke]:not([stroke="none"]) {
+  stroke: currentColor !important;
+}
+${stopButton} {
+  background-color: ${t.accentContainer} !important;
+  color: ${t.textPrimary} !important;
+  border-color: ${t.accent} !important;
+}
+${stopButton} ${progressCircle} {
+  stroke: ${t.accent} !important;
 }
 `;
   }
@@ -597,10 +668,8 @@ textarea::placeholder, input::placeholder {
     discoverCssVariables(true);
     renderTheme();
     if (options.persist !== false) writeStorage(THEME_KEY, currentTheme);
-    if (started && options.scan !== false) {
-      if (document.hidden) pendingFullScan = true;
-      else scanFullContrast();
-    }
+    if (started && options.scan !== false) scanFullContrast();
+    else ensurePromptButtonsReadable();
     return currentTheme;
   }
 
@@ -688,17 +757,17 @@ textarea::placeholder, input::placeholder {
     if (Object.keys(properties).length) writes.push({ el, properties });
   }
 
-  function applyWrites(writes, revision) {
+  function applyWrites(writes, revision, allowReapply = false) {
     if (revision !== themeRevision) return;
     for (const { el, properties } of writes) {
-      if (!el.isConnected || repaired.has(el)) continue;
-      const record = new Map();
+      if (!el.isConnected || (!allowReapply && repaired.has(el))) continue;
+      const record = repaired.get(el) || new Map();
       for (const [property, value] of Object.entries(properties)) {
-        const entry = {
-          value: el.style.getPropertyValue(property),
-          priority: el.style.getPropertyPriority(property),
-          applied: ""
-        };
+        const previous = record.get(property);
+        const original = el.style.getPropertyValue(property);
+        const priority = el.style.getPropertyPriority(property);
+        const entry = previous && previous.applied === original && priority === "important"
+          ? previous : { value: original, priority, applied: "" };
         el.style.setProperty(property, value, "important");
         entry.applied = el.style.getPropertyValue(property);
         record.set(property, entry);
@@ -706,6 +775,72 @@ textarea::placeholder, input::placeholder {
       repaired.set(el, record);
       el.setAttribute("data-ais-theme-fixed", "1");
     }
+  }
+
+  function ensurePromptButtonsReadable() {
+    const t = currentTheme;
+    if (!t || !document.body || document.hidden) return;
+    const buttons = document.querySelectorAll("ms-prompt-input-wrapper button, ms-run-button button");
+    if (!buttons.length) return;
+    const revision = themeRevision;
+    const candidates = [t.textPrimary, t.onAccent, "#FFFFFF", "#10131A"];
+    const writes = [];
+    const contrastOn = (fg, bg) => contrast(fg.slice(0, 3).map((v, i) =>
+      v * fg[3] + bg[i] * (1 - fg[3])
+    ), bg);
+
+    for (let i = 0; i < Math.min(buttons.length, 16); i++) {
+      const button = buttons[i];
+      const rect = button.getBoundingClientRect();
+      if (rect.width < 8 || rect.height < 8) continue;
+      const style = getComputedStyle(button);
+      if (style.visibility !== "visible") continue;
+
+      let effBg = colorRGBA(style.backgroundColor);
+      if (!effBg || effBg[3] < 0.72) {
+        let baseBg = null;
+        for (let parent = button.parentElement; parent; parent = parent.parentElement) {
+          const pbg = colorRGBA(getComputedStyle(parent).backgroundColor);
+          if (pbg && pbg[3] >= 0.72) {
+            baseBg = pbg;
+            break;
+          }
+        }
+        if (baseBg) {
+          effBg = effBg && effBg[3] > 0.02
+            ? [
+                effBg[0] * effBg[3] + baseBg[0] * (1 - effBg[3]),
+                effBg[1] * effBg[3] + baseBg[1] * (1 - effBg[3]),
+                effBg[2] * effBg[3] + baseBg[2] * (1 - effBg[3]),
+                1
+              ]
+            : baseBg;
+        }
+      }
+      if (!effBg?.[3]) continue;
+
+      const label = button.querySelector(".mdc-button__label, .label, .run-button-label") ||
+        button.querySelector("span");
+      let bestColor = null;
+      let bestContrast = 0;
+      for (const el of [button, label]) {
+        if (!el) continue;
+        const fg = colorRGBA(el === button ? style.color : getComputedStyle(el).color);
+        if (!fg || contrastOn(fg, effBg) >= 2.5) continue;
+        if (!bestColor) {
+          for (const color of candidates) {
+            const rgba = colorRGBA(color);
+            const ratio = rgba ? contrastOn(rgba, effBg) : 0;
+            if (ratio > bestContrast) {
+              bestContrast = ratio;
+              bestColor = color;
+            }
+          }
+        }
+        if (bestColor) writes.push({ el, properties: { color: bestColor } });
+      }
+    }
+    applyWrites(writes, revision, true);
   }
 
   function scanNodes(roots) {
@@ -767,6 +902,7 @@ textarea::placeholder, input::placeholder {
     pendingNodes.clear();
     lastScanTime = performance.now();
     scanNodes([document.body]);
+    ensurePromptButtonsReadable();
   }
 
   function refreshDiscoveredVariables() {
@@ -788,6 +924,7 @@ textarea::placeholder, input::placeholder {
         const roots = Array.from(pendingNodes);
         pendingNodes.clear();
         if (roots.length) scanNodes(roots);
+        ensurePromptButtonsReadable();
       };
       idleHandle = typeof window.requestIdleCallback === "function"
         ? window.requestIdleCallback(run, { timeout: COOLDOWN })
@@ -829,22 +966,171 @@ textarea::placeholder, input::placeholder {
     }
   }
 
+  const HISTORY_TURN_SELECTOR = "ms-chat-turn, ms-prompt-chunk, ms-text-chunk, ms-chunk-editor, .chat-turn-container, .turn-content, .user-prompt-container, .model-prompt-container";
+
+  function isHistoryTurnEditor(el) {
+    return el?.nodeType === Node.ELEMENT_NODE && el.isConnected &&
+      !el.disabled && !el.matches(":disabled") && !el.readOnly &&
+      (el.isContentEditable || el.matches('textarea, input[type="text"], input[type="search"], input:not([type]), [contenteditable="true"]')) &&
+      !el.closest("ms-prompt-input-wrapper, .prompt-box, .prompt-input-wrapper, footer") &&
+      !el.closest('mat-sidenav, .mat-drawer, .cdk-overlay-pane, [role="dialog"], ms-toolbar, ms-header, header, ms-system-instructions, ms-run-settings, ms-right-side-panel') &&
+      Boolean(el.closest(`${HISTORY_TURN_SELECTOR}, .chat-session-content, .virtual-scroll-container, main`));
+  }
+
+  function enterHistoryEditMode(editorEl) {
+    clearTimeout(historyEditExitTimer);
+    historyEditExitTimer = null;
+    activeHistoryEditor = editorEl;
+
+    // Measure the composer ancestors before the hiding rules take effect.
+    const wrapper = document.querySelector("ms-prompt-input-wrapper");
+    const shells = [];
+    let parent = wrapper?.parentElement;
+    for (let i = 0; i < 2 && parent; i++, parent = parent.parentElement) {
+      if (parent.matches("html, body, main") || parent.contains(editorEl) ||
+          parent.querySelector("ms-chat-turn, .chat-turn-container")) break;
+      const rect = parent.getBoundingClientRect();
+      if (rect.height > 0 && rect.height <= 300 && rect.bottom >= innerHeight * 0.55) {
+        shells.push(parent);
+      }
+    }
+    for (const shell of shells) shell.setAttribute("data-ais-edit-hidden", "1");
+    document.documentElement.classList.add("ais-editing-history-turn");
+
+    clearTimeout(historyEditScrollTimer);
+    historyEditScrollTimer = setTimeout(() => {
+      historyEditScrollTimer = null;
+      if (activeHistoryEditor !== editorEl || !editorEl.isConnected ||
+          !editorEl.contains(document.activeElement)) return;
+      const rect = editorEl.getBoundingClientRect();
+      const viewport = window.visualViewport;
+      const top = viewport?.offsetTop ?? 0;
+      const bottom = top + (viewport?.height ?? innerHeight);
+      if (rect.top <= top + 16 || rect.bottom >= bottom - 16) {
+        editorEl.scrollIntoView({ block: "center", inline: "nearest", behavior: "auto" });
+      }
+    }, 120);
+  }
+
+  function exitHistoryEditMode() {
+    clearTimeout(historyEditExitTimer);
+    clearTimeout(historyEditScrollTimer);
+    historyEditExitTimer = historyEditScrollTimer = null;
+    activeHistoryEditor = null;
+    document.documentElement.classList.remove("ais-editing-history-turn");
+    for (const shell of document.querySelectorAll('[data-ais-edit-hidden="1"]')) {
+      shell.removeAttribute("data-ais-edit-hidden");
+    }
+  }
+
+  function scheduleExitHistoryEditMode(delayMs = 280) {
+    if (!activeHistoryEditor || historyEditExitTimer !== null) return;
+    historyEditExitTimer = setTimeout(() => {
+      historyEditExitTimer = null;
+      if (!isHistoryTurnEditor(document.activeElement)) exitHistoryEditMode();
+    }, delayMs);
+  }
+
+  function isHistoryTextarea(el) {
+    return el?.nodeType === Node.ELEMENT_NODE && el.tagName === "TEXTAREA" && el.isConnected &&
+      !el.closest("ms-prompt-input-wrapper, .prompt-box, .prompt-input-wrapper, footer") &&
+      !el.closest('mat-sidenav, .mat-drawer, .cdk-overlay-pane, [role="dialog"], ms-toolbar, ms-header, header, ms-system-instructions, ms-run-settings, ms-right-side-panel') &&
+      Boolean(el.closest(`${HISTORY_TURN_SELECTOR}, .chat-session-content, .virtual-scroll-container, main`));
+  }
+
+  function syncHistoryTextareaHeight(ta) {
+    if (!isHistoryTextarea(ta)) return;
+    if (ta.clientWidth < 20) return;
+    const cs = getComputedStyle(ta);
+    if (cs.display === "none" || cs.visibility === "hidden") return;
+    let scroller = ta.parentElement;
+    while (scroller && scroller !== document.documentElement) {
+      const ov = getComputedStyle(scroller).overflowY;
+      if ((ov === "auto" || ov === "scroll") && scroller.scrollHeight > scroller.clientHeight + 4) break;
+      scroller = scroller.parentElement;
+    }
+    const savedScroll = scroller ? scroller.scrollTop : window.scrollY;
+    const borderY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+    ta.style.setProperty("max-height", "none", "important");
+    ta.style.setProperty("min-height", "0px", "important");
+    ta.style.setProperty("height", "0px", "important");
+    const needed = Math.max(44, Math.ceil(ta.scrollHeight + borderY + 12));
+    ta.style.setProperty("height", `${needed}px`, "important");
+    ta.style.setProperty("min-height", `${needed}px`, "important");
+    ta.style.setProperty("overflow-y", "auto", "important");
+    const host = ta.closest("ms-autosize-textarea");
+    if (host) {
+      host.style.setProperty("max-height", "none", "important");
+      host.style.setProperty("overflow", "visible", "important");
+    }
+    if (scroller && scroller !== document.documentElement) scroller.scrollTop = savedScroll;
+  }
+
+  function scheduleHistoryTextareaSync(ta) {
+    if (!isHistoryTextarea(ta)) return;
+    syncHistoryTextareaHeight(ta);
+    requestAnimationFrame(() => syncHistoryTextareaHeight(ta));
+    setTimeout(() => syncHistoryTextareaHeight(ta), 90);
+    setTimeout(() => syncHistoryTextareaHeight(ta), 260);
+  }
+
+  function scanHistoryTextareas(root) {
+    if (!root || root.nodeType !== Node.ELEMENT_NODE) return;
+    if (root.tagName === "TEXTAREA") {
+      scheduleHistoryTextareaSync(root);
+      return;
+    }
+    const list = root.getElementsByTagName("textarea");
+    for (let i = 0; i < list.length; i++) scheduleHistoryTextareaSync(list[i]);
+  }
+
+  function setupHistoryEditFocusGuard() {
+    document.addEventListener("focusin", ({ target }) => {
+      if (isHistoryTextarea(target)) scheduleHistoryTextareaSync(target);
+      if (isHistoryTurnEditor(target)) {
+        enterHistoryEditMode(target);
+      } else if (activeHistoryEditor) {
+        // Keep the composer hidden while a same-turn action receives its click.
+        const action = target.closest?.('button, [role="button"]');
+        const turn = action?.closest(HISTORY_TURN_SELECTOR);
+        if (turn?.contains(activeHistoryEditor)) scheduleExitHistoryEditMode();
+        else exitHistoryEditMode();
+      }
+    }, true);
+    document.addEventListener("input", ({ target }) => {
+      if (isHistoryTextarea(target)) syncHistoryTextareaHeight(target);
+    }, true);
+    document.addEventListener("focusout", () => scheduleExitHistoryEditMode(280), true);
+    window.visualViewport?.addEventListener("resize", () => {
+      if (activeHistoryEditor && (!activeHistoryEditor.isConnected ||
+          !isHistoryTurnEditor(document.activeElement))) scheduleExitHistoryEditMode(180);
+    });
+    if (isHistoryTurnEditor(document.activeElement)) enterHistoryEditMode(document.activeElement);
+    scanHistoryTextareas(document.body);
+  }
+
   function observeBody() {
     if (!document.body || observedBody === document.body) return;
     observedBody = document.body;
     domObserver?.disconnect();
     domObserver = new MutationObserver((records) => {
+      if (activeHistoryEditor && !activeHistoryEditor.isConnected) scheduleExitHistoryEditMode(220);
+      let promptChanged = false;
       for (const record of records) {
+        if (!promptChanged && record.target.closest?.("ms-prompt-input-wrapper, ms-run-button")) {
+          promptChanged = true;
+        }
         for (const node of record.addedNodes) {
           if (node.nodeType === Node.ELEMENT_NODE) {
             fixFakeSubscripts(node);
+            scanHistoryTextareas(node);
             if (!document.hidden && pendingNodes.size < MAX_PENDING) {
               collectNode(node);
             }
           }
         }
       }
-      if (!document.hidden && (pendingNodes.size || document.styleSheets.length !== lastSheetCount)) {
+      if (!document.hidden && (promptChanged || pendingNodes.size || document.styleSheets.length !== lastSheetCount)) {
         queueIncrementalScan();
       }
     });
@@ -1085,6 +1371,7 @@ textarea::placeholder, input::placeholder {
     });
     syncRoot();
     observeBody();
+    setupHistoryEditFocusGuard();
     fixFakeSubscripts(document.body);
     if (discoverCssVariables()) renderTheme();
     scanFullContrast();
