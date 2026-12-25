@@ -98,7 +98,9 @@ class MainActivity : AppCompatActivity() {
     private var fabStartY = 0f
     private var fabMoved = false
     private var fabLongPressed = false
+    private var fabNeedsRelayout = false
     private var fabLongPressRunnable: Runnable? = null
+    private var controlSheet: ControlSheetDialog? = null
 
     private val keepAliveReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -108,6 +110,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 KeepAliveService.ACTION_STOPPED -> {
                     prefs.keepAliveEnabled = false
+                    controlSheet?.refreshSwitches()
                 }
             }
         }
@@ -454,6 +457,7 @@ class MainActivity : AppCompatActivity() {
                     popupCanGoBack = canGoBack
                 } else {
                     canGoBackState = canGoBack
+                    runOnUiThread { controlSheet?.refreshBackState() }
                 }
             }
 
@@ -907,12 +911,29 @@ class MainActivity : AppCompatActivity() {
         return result
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun setupFab() {
         val fab = binding.fabMenu
-        applyFabPosition()
-        fab.setOnTouchListener { _, event ->
+        val touchSlop = android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+        val parent = fab.parent as? ViewGroup
+
+        // 软键盘弹起、旋转或分屏导致尺寸变化时，自动按记忆位置钳制重排，避免越界或被键盘挡住
+        parent?.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            val sizeChanged = (r - l) != (or - ol) || (b - t) != (ob - ot)
+            if (sizeChanged && (r - l) > 0 && (b - t) > 0) {
+                if (fabDragging) {
+                    fabNeedsRelayout = true
+                } else {
+                    applyFabPosition(animate = false)
+                }
+            }
+        }
+
+        applyFabPosition(animate = false)
+        fab.setOnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    fab.animate().cancel()
                     fabDragging = true
                     fabMoved = false
                     fabLongPressed = false
@@ -920,74 +941,122 @@ class MainActivity : AppCompatActivity() {
                     fabTouchDownY = event.rawY
                     fabStartX = fab.x
                     fabStartY = fab.y
+                    fabLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
                     fabLongPressRunnable = Runnable {
-                        if (!fabMoved) {
+                        if (fabDragging && !fabMoved) {
                             fabLongPressed = true
                             startVoiceInput()
                         }
                     }
-                    mainHandler.postDelayed(fabLongPressRunnable!!, 500L)
+                    mainHandler.postDelayed(fabLongPressRunnable!!, 520L)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - fabTouchDownX
                     val dy = event.rawY - fabTouchDownY
-                    if (Math.abs(dx) > 8f || Math.abs(dy) > 8f) {
+                    if (!fabMoved && (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop)) {
                         fabMoved = true
                         fabLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
                     }
                     if (fabMoved) {
-                        val parent = fab.parent as? ViewGroup ?: return@setOnTouchListener true
-                        val newX = (fabStartX + dx).coerceIn(0f, (parent.width - fab.width).toFloat())
-                        val newY = (fabStartY + dy).coerceIn(0f, (parent.height - fab.height).toFloat())
-                        fab.x = newX
-                        fab.y = newY
+                        val container = fab.parent as? ViewGroup ?: return@setOnTouchListener true
+                        val maxX = (container.width - fab.width).coerceAtLeast(0).toFloat()
+                        val maxY = (container.height - fab.height).coerceAtLeast(0).toFloat()
+                        fab.x = (fabStartX + dx).coerceIn(0f, maxX)
+                        fab.y = (fabStartY + dy).coerceIn(0f, maxY)
                     }
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
                     fabDragging = false
                     fabLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                    fabLongPressRunnable = null
+                    when {
+                        fabMoved -> snapFabToEdge()
+                        !fabLongPressed -> view.performClick()
+                    }
+                    if (fabNeedsRelayout) {
+                        fabNeedsRelayout = false
+                        applyFabPosition(animate = true)
+                    }
+                    fabMoved = false
+                    fabLongPressed = false
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    fabDragging = false
+                    fabLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                    fabLongPressRunnable = null
                     if (fabMoved) {
                         snapFabToEdge()
-                    } else if (!fabLongPressed) {
-                        fab.performClick()
                     }
+                    if (fabNeedsRelayout) {
+                        fabNeedsRelayout = false
+                        applyFabPosition(animate = true)
+                    }
+                    fabMoved = false
+                    fabLongPressed = false
                     true
                 }
                 else -> false
             }
         }
         fab.setOnClickListener {
-            if (!fabLongPressed) {
-                openControlSheet()
-            }
-        }
-        fab.setOnLongClickListener {
-            startVoiceInput()
-            true
+            openControlSheet()
         }
         updateFabVisibility()
         applyGestureExclusion()
     }
 
-    private fun applyFabPosition() {
+    private fun dpToPx(dp: Float): Float = dp * resources.displayMetrics.density
+
+    private fun saveCurrentFabFreeXRatio() {
+        val fab = binding.fabMenu
+        val parent = fab.parent as? ViewGroup ?: return
+        val availW = (parent.width - fab.width).coerceAtLeast(1)
+        prefs.fabFreeXRatio = (fab.x / availW.toFloat()).coerceIn(0f, 1f)
+    }
+
+    private fun applyFabPosition(animate: Boolean = false) {
         val fab = binding.fabMenu
         val parent = fab.parent as? ViewGroup ?: return
         parent.post {
             val w = parent.width
             val h = parent.height
-            if (w == 0 || h == 0) return@post
-            val fabW = fab.width.takeIf { it > 0 } ?: fab.layoutParams.width
-            val fabH = fab.height.takeIf { it > 0 } ?: fab.layoutParams.height
-            val y = (prefs.fabYRatio * (h - fabH)).coerceIn(0f, (h - fabH).toFloat())
-            val x = if (prefs.fabAutoEdgeDock) {
-                if (prefs.fabDockLeft) 0f else (w - fabW).toFloat()
+            if (w <= 0 || h <= 0) return@post
+            val fabW = fab.width.takeIf { it > 0 } ?: fab.layoutParams.width.coerceAtLeast(1)
+            val fabH = fab.height.takeIf { it > 0 } ?: fab.layoutParams.height.coerceAtLeast(1)
+            val maxX = (w - fabW).coerceAtLeast(0).toFloat()
+            val edgePad = dpToPx(4f).coerceAtMost(maxX / 2f)
+            val maxY = (h - fabH).coerceAtLeast(0).toFloat()
+            val padY = dpToPx(8f).coerceAtMost(maxY / 2f)
+            val targetY = (prefs.fabYRatio * maxY).coerceIn(padY, (maxY - padY).coerceAtLeast(padY))
+            val targetX = if (prefs.fabAutoEdgeDock) {
+                if (prefs.fabDockLeft) edgePad else (maxX - edgePad).coerceAtLeast(edgePad)
             } else {
-                (prefs.fabFreeXRatio * (w - fabW)).coerceIn(0f, (w - fabW).toFloat())
+                val savedFreeX = prefs.fabFreeXRatio
+                if (savedFreeX < 0f) {
+                    // 尚未保存过自由位置时，沿用当前左右停靠边，绝不瞬移到左上角
+                    val fallback = if (prefs.fabDockLeft) edgePad else (maxX - edgePad).coerceAtLeast(edgePad)
+                    prefs.fabFreeXRatio = if (maxX > 0f) (fallback / maxX).coerceIn(0f, 1f) else 0f
+                    fallback
+                } else {
+                    (savedFreeX * maxX).coerceIn(0f, maxX)
+                }
             }
-            fab.x = x
-            fab.y = y
+            fab.animate().cancel()
+            if (animate) {
+                fab.animate()
+                    .x(targetX)
+                    .y(targetY)
+                    .setDuration(180L)
+                    .withEndAction { applyGestureExclusion() }
+                    .start()
+            } else {
+                fab.x = targetX
+                fab.y = targetY
+                applyGestureExclusion()
+            }
         }
     }
 
@@ -998,14 +1067,34 @@ class MainActivity : AppCompatActivity() {
         val h = parent.height
         val fabW = fab.width
         val fabH = fab.height
-        val centerX = fab.x + fabW / 2f
+        val maxX = (w - fabW).coerceAtLeast(0).toFloat()
+        val maxY = (h - fabH).coerceAtLeast(0).toFloat()
+        val edgePad = dpToPx(4f).coerceAtMost(maxX / 2f)
+        val padY = dpToPx(8f).coerceAtMost(maxY / 2f)
+        val clampedY = fab.y.coerceIn(padY, (maxY - padY).coerceAtLeast(padY))
+        val clampedX = fab.x.coerceIn(0f, maxX)
+        val centerX = clampedX + fabW / 2f
         val dockLeft = centerX < w / 2f
         prefs.fabDockLeft = dockLeft
-        prefs.fabYRatio = if (h - fabH > 0) (fab.y / (h - fabH)).coerceIn(0f, 1f) else 0f
+        prefs.fabYRatio = if (maxY > 0f) (clampedY / maxY).coerceIn(0f, 1f) else 0f
         if (prefs.fabAutoEdgeDock) {
-            fab.animate().x(if (dockLeft) 0f else (w - fabW).toFloat()).setDuration(180).start()
+            val targetX = if (dockLeft) edgePad else (maxX - edgePad).coerceAtLeast(edgePad)
+            fab.animate().cancel()
+            fab.animate()
+                .x(targetX)
+                .y(clampedY)
+                .setDuration(180L)
+                .withEndAction { applyGestureExclusion() }
+                .start()
         } else {
-            prefs.fabFreeXRatio = if (w - fabW > 0) (fab.x / (w - fabW)).coerceIn(0f, 1f) else 0f
+            prefs.fabFreeXRatio = if (maxX > 0f) (clampedX / maxX).coerceIn(0f, 1f) else 0f
+            fab.animate().cancel()
+            fab.animate()
+                .x(clampedX)
+                .y(clampedY)
+                .setDuration(120L)
+                .withEndAction { applyGestureExclusion() }
+                .start()
         }
     }
 
@@ -1017,20 +1106,30 @@ class MainActivity : AppCompatActivity() {
         val fab = binding.fabMenu
         fab.post {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val rect = android.graphics.Rect()
-                fab.getGlobalVisibleRect(rect)
+                if (fab.visibility != View.VISIBLE || fab.width <= 0 || fab.height <= 0) {
+                    fab.systemGestureExclusionRects = emptyList()
+                    return@post
+                }
+                val rect = android.graphics.Rect(0, 0, fab.width, fab.height)
                 fab.systemGestureExclusionRects = listOf(rect)
             }
         }
     }
 
     private fun openControlSheet() {
-        ControlSheetDialog(
+        if (isFinishing || isDestroyed) return
+        val existing = controlSheet
+        if (existing != null && existing.isShowing()) {
+            existing.show()
+            return
+        }
+        val sheet = ControlSheetDialog(
             this,
             prefs,
             object : ControlSheetDialog.Callbacks {
                 override fun getCurrentUrl(): String = currentUrl
                 override fun getBadgeText(): String = studioBridge.statusSummary
+                override fun canGoBack(): Boolean = canGoBackState
                 override fun onBack() {
                     if (canGoBackState) geckoSession.goBack()
                 }
@@ -1062,23 +1161,45 @@ class MainActivity : AppCompatActivity() {
                     reloadCurrentPage()
                 }
                 override fun onKeepScreenOnToggled(enabled: Boolean) = applyScreenOnFlag()
-                override fun onFabAutoDockToggled(enabled: Boolean) = applyFabPosition()
+                override fun onFabAutoDockToggled(enabled: Boolean) {
+                    if (!enabled) {
+                        // 关闭自动贴边时先保留当前位置作为自由坐标，防止球瞬移
+                        saveCurrentFabFreeXRatio()
+                    }
+                    applyFabPosition(animate = true)
+                }
                 override fun onCheckUpdate() = AppUpdater.checkForUpdate(this@MainActivity, prefs, silent = false)
                 override fun onBatteryOptimize() = requestIgnoreBatteryOptimizations()
                 override fun onHideFab() {
                     prefs.fabHidden = true
                     updateFabVisibility()
-                    Toast.makeText(this@MainActivity, "悬浮球已隐藏，可重启或在双指返回提示中恢复", Toast.LENGTH_LONG).show()
+                    applyGestureExclusion()
+                    Toast.makeText(this@MainActivity, "悬浮球已隐藏，按返回键即可恢复显示", Toast.LENGTH_LONG).show()
                 }
                 override fun onClearData() = clearLoginState()
             }
-        ).show()
+        )
+        controlSheet = sheet
+        sheet.show()
     }
 
     private fun applyActiveTheme() {
         val palette = AppThemeManager.resolve(this, prefs.themeId)
         AppThemeManager.applyToWindow(this, palette)
         binding.rootContainer.setBackgroundColor(palette.windowBg)
+        binding.popupHeader.setBackgroundColor(palette.cardBg)
+        binding.popupTitle.setTextColor(palette.textPrimary)
+        binding.btnClosePopup.setTextColor(palette.accent)
+        // 同步悬浮球配色，避免「浅纸/壁纸」主题下仍保持深色硬编码
+        val fabBg = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            val fillAlpha = if (palette.isLight) 0xEB else 0xD8
+            setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(palette.cardBg, fillAlpha))
+            val strokePx = dpToPx(1.5f).toInt().coerceAtLeast(1)
+            setStroke(strokePx, androidx.core.graphics.ColorUtils.setAlphaComponent(palette.accent, 0x99))
+        }
+        binding.fabMenu.background = fabBg
+        binding.fabMenu.setColorFilter(palette.accent)
     }
 
     private fun applyScreenOnFlag() {
@@ -1301,6 +1422,8 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
         }
         fabLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
+        controlSheet?.dismiss()
+        controlSheet = null
         if (::studioBridge.isInitialized) {
             studioBridge.onPageStateChanged = null
         }

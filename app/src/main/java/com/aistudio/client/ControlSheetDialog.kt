@@ -5,8 +5,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.DialogInterface
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.text.InputType
 import android.view.LayoutInflater
@@ -18,6 +20,9 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.aistudio.client.databinding.DialogControlSheetBinding
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -32,6 +37,7 @@ class ControlSheetDialog(
     interface Callbacks {
         fun getCurrentUrl(): String
         fun getBadgeText(): String
+        fun canGoBack(): Boolean
         fun onBack()
         fun onRefresh()
         fun onGoHome()
@@ -50,8 +56,38 @@ class ControlSheetDialog(
     }
 
     private var dialog: BottomSheetDialog? = null
+    private var activeSubDialog: AlertDialog? = null
     private var binding: DialogControlSheetBinding? = null
     private var updatingSwitches = false
+    private var baseBottomPaddingPx = 0
+
+    fun isShowing(): Boolean = dialog?.isShowing == true
+
+    fun dismiss() {
+        try {
+            activeSubDialog?.dismiss()
+        } catch (_: Exception) {
+        }
+        activeSubDialog = null
+        try {
+            dialog?.dismiss()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun refreshSwitches() {
+        val b = binding ?: return
+        if (dialog?.isShowing == true) {
+            applySwitchStates(b)
+        }
+    }
+
+    fun refreshBackState() {
+        val b = binding ?: return
+        if (dialog?.isShowing == true) {
+            b.btnBack.alpha = if (callbacks.canGoBack()) 1f else 0.45f
+        }
+    }
 
     private val themeIds = listOf(
         AppThemeManager.THEME_STARLIGHT,
@@ -67,6 +103,7 @@ class ControlSheetDialog(
     )
 
     fun show() {
+        if (activity.isFinishing || activity.isDestroyed) return
         if (dialog?.isShowing == true) {
             refreshAll()
             return
@@ -76,16 +113,32 @@ class ControlSheetDialog(
         val b = DialogControlSheetBinding.inflate(LayoutInflater.from(activity))
         dialog = d
         binding = b
+        baseBottomPaddingPx = b.sheetContainer.paddingBottom
 
         d.setContentView(b.root)
         d.setCanceledOnTouchOutside(true)
+
+        // 为全面屏小白条/导航栏补充底部安全区，避免「隐藏悬浮球 · 清除登录态」被遮挡
+        ViewCompat.setOnApplyWindowInsetsListener(b.sheetContainer) { view, insets ->
+            val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            val desired = baseBottomPaddingPx + navBottom
+            if (view.paddingBottom != desired) {
+                view.setPadding(view.paddingLeft, view.paddingTop, view.paddingRight, desired)
+            }
+            insets
+        }
 
         configureBehavior(d)
         bindStaticListeners(b)
         refreshAll()
 
+        d.setOnDismissListener {
+            dialog = null
+            binding = null
+        }
         d.setOnShowListener {
             configureBehavior(d)
+            ViewCompat.requestApplyInsets(b.sheetContainer)
         }
         d.show()
     }
@@ -117,10 +170,26 @@ class ControlSheetDialog(
     }
 
     private fun bindStaticListeners(b: DialogControlSheetBinding) {
-        b.btnBack.setOnClickListener { callbacks.onBack() }
-        b.btnRefresh.setOnClickListener { callbacks.onRefresh() }
-        b.btnHome.setOnClickListener { callbacks.onGoHome() }
-        b.btnVoiceInput.setOnClickListener { callbacks.onVoiceInput() }
+        b.btnBack.setOnClickListener {
+            if (!callbacks.canGoBack()) {
+                Toast.makeText(activity, "已经是第一页了", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            dialog?.dismiss()
+            callbacks.onBack()
+        }
+        b.btnRefresh.setOnClickListener {
+            dialog?.dismiss()
+            callbacks.onRefresh()
+        }
+        b.btnHome.setOnClickListener {
+            dialog?.dismiss()
+            callbacks.onGoHome()
+        }
+        b.btnVoiceInput.setOnClickListener {
+            dialog?.dismiss()
+            callbacks.onVoiceInput()
+        }
 
         b.cardUrlBar.setOnClickListener { copyCurrentUrl() }
         b.btnOpenLink.setOnClickListener { showOpenLinkDialog() }
@@ -142,6 +211,7 @@ class ControlSheetDialog(
         b.switchDesktopMode.setOnCheckedChangeListener { _, checked ->
             if (updatingSwitches) return@setOnCheckedChangeListener
             prefs.desktopMode = checked
+            dialog?.dismiss()
             callbacks.onDesktopModeToggled(checked)
         }
         b.switchKeepScreenOn.setOnCheckedChangeListener { _, checked ->
@@ -227,6 +297,11 @@ class ControlSheetDialog(
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton("打开", null)
             .create()
+        activeSubDialog?.dismiss()
+        activeSubDialog = dlg
+        dlg.setOnDismissListener {
+            if (activeSubDialog === dlg) activeSubDialog = null
+        }
         dlg.setOnShowListener {
             dlg.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                 val raw = edit.text?.toString()?.trim().orEmpty()
@@ -264,7 +339,7 @@ class ControlSheetDialog(
     }
 
     private fun showClearDataConfirm() {
-        AlertDialog.Builder(activity)
+        val dlg = AlertDialog.Builder(activity)
             .setTitle("清除登录态")
             .setMessage("这将清除全部 Cookie、缓存与 Google 登录状态，需要重新登录。")
             .setNegativeButton(android.R.string.cancel, null)
@@ -272,7 +347,13 @@ class ControlSheetDialog(
                 dialog?.dismiss()
                 callbacks.onClearData()
             }
-            .show()
+            .create()
+        activeSubDialog?.dismiss()
+        activeSubDialog = dlg
+        dlg.setOnDismissListener {
+            if (activeSubDialog === dlg) activeSubDialog = null
+        }
+        dlg.show()
     }
 
     private fun refreshAll() {
@@ -287,6 +368,9 @@ class ControlSheetDialog(
         applySelectionState(b)
         applySwitchStates(b)
         applyWallpaperAvailability(b)
+
+        val canBack = callbacks.canGoBack()
+        b.btnBack.alpha = if (canBack) 1f else 0.45f
     }
 
     private fun applyThemeColors(b: DialogControlSheetBinding, theme: AppThemeManager.ThemePalette) {
@@ -301,20 +385,29 @@ class ControlSheetDialog(
 
         b.sheetContainer.background = roundedTopBg(surface, 22f, theme.sheetStroke)
         b.dragHandle.setBackgroundColor(outline)
+        dialog?.window?.let { win ->
+            val ctrl = WindowInsetsControllerCompat(win, win.decorView)
+            ctrl.isAppearanceLightNavigationBars = theme.isLight
+            ctrl.isAppearanceLightStatusBars = theme.isLight
+        }
+
+        val ripple = if (theme.isLight) Color.argb(30, 0, 0, 0) else Color.argb(46, 255, 255, 255)
 
         b.tvSheetTitle.setTextColor(textPrimary)
         b.tvKernelBadge.setTextColor(accent)
         b.tvKernelBadge.background = roundedBg(accent, 0.14f, 999f)
 
-        b.cardUrlBar.background = roundedBg(surfaceAlt, 1f, 16f, outline)
+        b.cardUrlBar.background = rippleBg(surfaceAlt, 16f, outline, ripple)
+        b.cardUrlBar.isClickable = true
+        b.cardUrlBar.isFocusable = true
         b.tvCurrentUrl.setTextColor(textPrimary)
         b.tvCopyHint.setTextColor(accent)
 
-        styleIconButton(b.btnBack, surfaceAlt, textPrimary, outline)
-        styleIconButton(b.btnRefresh, surfaceAlt, textPrimary, outline)
-        styleIconButton(b.btnHome, surfaceAlt, textPrimary, outline)
-        styleIconButton(b.btnOpenLink, surfaceAlt, textPrimary, outline)
-        styleIconButton(b.btnVoiceInput, surfaceAlt, accent, outline)
+        styleIconButton(b.btnBack, surfaceAlt, textPrimary, outline, ripple)
+        styleIconButton(b.btnRefresh, surfaceAlt, textPrimary, outline, ripple)
+        styleIconButton(b.btnHome, surfaceAlt, textPrimary, outline, ripple)
+        styleIconButton(b.btnOpenLink, surfaceAlt, textPrimary, outline, ripple)
+        styleIconButton(b.btnVoiceInput, surfaceAlt, accent, outline, ripple)
 
         b.tvGroupAppearance.setTextColor(textSecondary)
         b.tvGroupSwitches.setTextColor(textSecondary)
@@ -347,10 +440,10 @@ class ControlSheetDialog(
         b.div2.setBackgroundColor(divider)
         b.div3.setBackgroundColor(divider)
 
-        styleActionButton(b.btnCheckUpdate, surfaceAlt, textPrimary, outline)
-        styleActionButton(b.btnBatteryOptimize, surfaceAlt, textPrimary, outline)
-        styleActionButton(b.btnHideFab, surfaceAlt, textPrimary, outline)
-        styleActionButton(b.btnClearData, surfaceAlt, danger, outline)
+        styleActionButton(b.btnCheckUpdate, surfaceAlt, textPrimary, outline, ripple)
+        styleActionButton(b.btnBatteryOptimize, surfaceAlt, textPrimary, outline, ripple)
+        styleActionButton(b.btnHideFab, Color.TRANSPARENT, textSecondary, Color.TRANSPARENT, ripple)
+        styleActionButton(b.btnClearData, Color.TRANSPARENT, danger, Color.TRANSPARENT, ripple)
 
         b.tvFooterDot.setTextColor(textSecondary)
     }
@@ -362,6 +455,7 @@ class ControlSheetDialog(
         val textPrimary = theme.textPrimary
         val outline = theme.cardStroke
 
+        val ripple = if (theme.isLight) Color.argb(30, 0, 0, 0) else Color.argb(46, 255, 255, 255)
         val themePills = mapOf(
             AppThemeManager.THEME_STARLIGHT to b.pillThemeMist,
             AppThemeManager.THEME_AMOLED to b.pillThemeAmoled,
@@ -370,11 +464,13 @@ class ControlSheetDialog(
         )
         themePills.forEach { (id, pill) ->
             val selected = prefs.themeId == id
+            pill.isClickable = true
+            pill.isFocusable = true
             if (selected) {
-                pill.background = roundedBg(accent, 1f, 999f)
+                pill.background = rippleBg(accent, 999f, null, ripple)
                 pill.setTextColor(theme.onAccent)
             } else {
-                pill.background = roundedBg(surfaceAlt, 1f, 999f, outline)
+                pill.background = rippleBg(surfaceAlt, 999f, outline, ripple)
                 pill.setTextColor(textPrimary)
             }
         }
@@ -386,11 +482,13 @@ class ControlSheetDialog(
         )
         fontPills.forEach { (mode, pill) ->
             val selected = prefs.fontScaleMode == mode
+            pill.isClickable = true
+            pill.isFocusable = true
             if (selected) {
-                pill.background = roundedBg(accent, 1f, 999f)
+                pill.background = rippleBg(accent, 999f, null, ripple)
                 pill.setTextColor(theme.onAccent)
             } else {
-                pill.background = roundedBg(surfaceAlt, 1f, 999f, outline)
+                pill.background = rippleBg(surfaceAlt, 999f, outline, ripple)
                 pill.setTextColor(textPrimary)
             }
         }
@@ -426,8 +524,10 @@ class ControlSheetDialog(
         b.pillThemeWallpaper.alpha = if (supported) 1f else 0.4f
     }
 
-    private fun styleIconButton(view: View, bg: Int, tint: Int, outline: Int) {
-        view.background = roundedBg(bg, 1f, 14f, outline)
+    private fun styleIconButton(view: View, bg: Int, tint: Int, outline: Int, rippleColor: Int) {
+        view.background = rippleBg(bg, 14f, outline, rippleColor)
+        view.isClickable = true
+        view.isFocusable = true
         if (view is android.widget.ImageButton) {
             view.setColorFilter(tint)
         } else if (view is android.widget.ImageView) {
@@ -442,11 +542,20 @@ class ControlSheetDialog(
         view.setTextColor(text)
     }
 
-    private fun styleActionButton(view: View, bg: Int, text: Int, outline: Int) {
-        view.background = roundedBg(bg, 1f, 14f, outline)
+    private fun styleActionButton(view: View, bg: Int, text: Int, outline: Int, rippleColor: Int) {
+        val stroke = if (outline == Color.TRANSPARENT) null else outline
+        view.background = rippleBg(bg, 14f, stroke, rippleColor)
+        view.isClickable = true
+        view.isFocusable = true
         if (view is android.widget.TextView) {
             view.setTextColor(text)
         }
+    }
+
+    private fun rippleBg(color: Int, radiusDp: Float, strokeColor: Int?, rippleColor: Int): RippleDrawable {
+        val content = roundedBg(color, 1f, radiusDp, strokeColor)
+        val mask = roundedBg(Color.WHITE, 1f, radiusDp, null)
+        return RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask)
     }
 
     private fun styleSwitch(sw: MaterialSwitch, accent: Int, trackOff: Int, outline: Int) {

@@ -43,10 +43,10 @@ class AppPrefs(context: Context) {
 
     var fabYRatio: Float
         get() = prefs.getFloat(KEY_FAB_Y_RATIO, DEFAULT_FAB_Y_RATIO)
-            .coerceIn(MIN_FAB_Y_RATIO, MAX_FAB_Y_RATIO)
+            .coerceIn(0f, 1f)
         set(value) {
             prefs.edit()
-                .putFloat(KEY_FAB_Y_RATIO, value.coerceIn(MIN_FAB_Y_RATIO, MAX_FAB_Y_RATIO))
+                .putFloat(KEY_FAB_Y_RATIO, value.coerceIn(0f, 1f))
                 .apply()
         }
 
@@ -59,7 +59,8 @@ class AppPrefs(context: Context) {
     var fabFreeXRatio: Float
         get() = prefs.getFloat(KEY_FAB_FREE_X_RATIO, DEFAULT_FAB_FREE_X_RATIO)
         set(value) {
-            prefs.edit().putFloat(KEY_FAB_FREE_X_RATIO, value).apply()
+            val sanitized = if (value < 0f) -1f else value.coerceIn(0f, 1f)
+            prefs.edit().putFloat(KEY_FAB_FREE_X_RATIO, sanitized).apply()
         }
 
     var lastUrl: String
@@ -107,8 +108,5 @@ class AppPrefs(context: Context) {
         private const val DEFAULT_FAB_Y_RATIO = 0.52f
         private const val DEFAULT_FAB_AUTO_EDGE_DOCK = true
         private const val DEFAULT_FAB_FREE_X_RATIO = -1f
-
-        private const val MIN_FAB_Y_RATIO = 0.08f
-        private const val MAX_FAB_Y_RATIO = 0.88f
     }
 }
