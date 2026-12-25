@@ -23,6 +23,85 @@
         android:progressTint="@color/accent_sky"
         android:visibility="gone" />
 
+    <!-- 渲染异常/白屏兜底恢复遮罩（仅在自动恢复受阻或连续崩溃时显示，配色随当前主题动态适配） -->
+    <LinearLayout
+        android:id="@+id/recoveryOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/bg_dark"
+        android:clickable="true"
+        android:elevation="8dp"
+        android:focusable="true"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:paddingStart="28dp"
+        android:paddingEnd="28dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvRecoveryTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:text="页面渲染暂时中断"
+            android:textColor="@color/text_primary"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvRecoveryDesc"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center"
+            android:lineSpacingExtra="4dp"
+            android:text="检测到渲染进程或画面缓冲异常，点击下方按钮即可重新恢复当前会话。"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="22dp"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnRecoveryReload"
+                android:layout_width="wrap_content"
+                android:layout_height="42dp"
+                android:minWidth="112dp"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="重新恢复"
+                android:textAllCaps="false"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btnRecoveryHome"
+                style="?attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="42dp"
+                android:layout_marginStart="10dp"
+                android:minWidth="96dp"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="返回首页"
+                android:textAllCaps="false"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/btnRecoveryCopyLog"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:padding="8dp"
+            android:text="复制渲染诊断日志"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+    </LinearLayout>
+
     <!-- 可拖拽贴边半隐的悬浮控制球（轻触展开面板，长按直达语音输入） -->
     <ImageButton
         android:id="@+id/fabMenu"
@@ -30,19 +109,19 @@
         android:layout_height="42dp"
         android:background="@drawable/bg_fab_pill"
         android:contentDescription="打开控制面板（长按语音输入）"
-        android:elevation="6dp"
+        android:elevation="10dp"
         android:padding="9dp"
         android:scaleType="fitCenter"
         android:src="@drawable/ic_notification" />
 
-    <!-- OAuth / window.open 独立临时弹窗容器（保留 window.opener 通信） -->
+    <!-- OAuth / window.open 独立临时弹窗容器（按需动态挂载 GeckoView，避免双 SurfaceView 与 Insets 冲突） -->
     <LinearLayout
         android:id="@+id/popupContainer"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="@color/bg_dark"
         android:clickable="true"
-        android:elevation="12dp"
+        android:elevation="14dp"
         android:focusable="true"
         android:orientation="vertical"
         android:visibility="gone">
@@ -89,8 +168,8 @@
             android:progressTint="@color/accent_sky"
             android:visibility="gone" />
 
-        <org.mozilla.geckoview.GeckoView
-            android:id="@+id/popupGeckoView"
+        <FrameLayout
+            android:id="@+id/popupGeckoContainer"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1" />

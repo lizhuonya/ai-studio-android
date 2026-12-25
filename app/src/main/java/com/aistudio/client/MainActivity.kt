@@ -52,6 +52,8 @@ import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -60,10 +62,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefs: AppPrefs
     private lateinit var geckoSession: GeckoSession
     private var popupSession: GeckoSession? = null
+    private var popupGeckoView: GeckoView? = null
     private var popupCanGoBack: Boolean = false
     private var sessionNeedsRecovery: Boolean = false
-    private var isAppInForeground: Boolean = false
     private var isRecoveringSession: Boolean = false
+    private var hasPaintedCurrentPage: Boolean = false
+    private var hasStartedInitialLoad: Boolean = false
+    private var isPageLoading: Boolean = false
+    private var lastPageStartAt: Long = 0L
+    private var surfaceRecoveryAttempts: Int = 0
+    private var surfaceWatchdogRunnable: Runnable? = null
+    private val diagLogs = ArrayDeque<String>()
     private lateinit var studioBridge: StudioBridge
     private lateinit var voiceInputHelper: VoiceInputHelper
 
@@ -258,6 +267,20 @@ class MainActivity : AppCompatActivity() {
 
         setupEdgeToEdge()
         binding.btnClosePopup.setOnClickListener { closePopupSession() }
+        binding.btnRecoveryReload.setOnClickListener {
+            recoverTimestamps.clear()
+            recoverGeckoSession("manual_overlay_reload")
+        }
+        binding.btnRecoveryHome.setOnClickListener {
+            recoverTimestamps.clear()
+            currentUrl = AppPrefs.DEFAULT_URL
+            recoverGeckoSession("manual_overlay_home")
+        }
+        binding.btnRecoveryCopyLog.setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("render_diagnostic", buildDiagnosticReport()))
+            Toast.makeText(this, "已复制渲染诊断日志", Toast.LENGTH_SHORT).show()
+        }
         setupGeckoSession()
         setupFab()
         setupBackPressed()
@@ -358,6 +381,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupGeckoSession() {
         val runtime = sharedRuntime(this)
         geckoSession = GeckoSession(buildSessionSettings())
+        binding.geckoView.coverUntilFirstPaint(AppThemeManager.resolve(this, prefs.themeId).windowBg)
 
         studioBridge = sharedBridge(applicationContext, prefs).apply {
             onPageStateChanged = { title, url ->
@@ -472,24 +496,28 @@ class MainActivity : AppCompatActivity() {
                 error: WebRequestError
             ): GeckoResult<String>? {
                 val rawUrl = uri.orEmpty()
+                if (error.code == WebRequestError.ERROR_CONTENT_CRASHED) {
+                    recordDiag("load_error_crashed")
+                    if (isPopup) {
+                        closePopupSession()
+                    } else {
+                        sessionNeedsRecovery = true
+                        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                            recoverGeckoSession("load_error_crashed")
+                        }
+                    }
+                    return null
+                }
                 // 非 http(s) 或无害/取消类错误不强行替换为整页报错，避免闪现「页面加载失败」
                 if (!isHttpUrl(rawUrl)) {
                     return null
                 }
                 if (error.code == WebRequestError.ERROR_UNKNOWN) {
-                    return null
-                }
-                if (error.code == WebRequestError.ERROR_CONTENT_CRASHED) {
-                    if (isPopup) {
-                        closePopupSession()
-                    } else {
-                        sessionNeedsRecovery = true
-                        if (isAppInForeground) {
-                            recoverGeckoSession()
-                        }
+                    if (hasPaintedCurrentPage && isAiStudioUrl(currentUrl)) {
+                        return null
                     }
-                    return null
                 }
+                val palette = AppThemeManager.resolve(this@MainActivity, prefs.themeId)
                 val escapedUrl = escapeHtml(rawUrl)
                 val reason = describeLoadError(error)
                 val retryActionHtml = """<a href="$escapedUrl">重试当前页</a>"""
@@ -497,11 +525,11 @@ class MainActivity : AppCompatActivity() {
                     <!doctype html><html><head><meta charset="utf-8"/>
                     <meta name="viewport" content="width=device-width,initial-scale=1"/>
                     <style>
-                    body{margin:0;padding:32px 20px;font-family:sans-serif;background:#0B0E14;color:#F2F5FA;text-align:center;}
+                    body{margin:0;padding:32px 20px;font-family:sans-serif;background:${palette.webBgHex};color:${colorHex(palette.textPrimary)};text-align:center;}
                     h2{font-size:18px;margin-bottom:10px;}
-                    p{font-size:13px;color:#94A3B8;word-break:break-all;line-height:1.5;}
-                    a{display:inline-block;margin:12px 6px 0;padding:10px 20px;border-radius:10px;background:#6384FF;color:#fff;text-decoration:none;font-size:14px;}
-                    a.alt{background:#1B2230;border:1px solid #2A3342;}
+                    p{font-size:13px;color:${colorHex(palette.textSecondary)};word-break:break-all;line-height:1.5;}
+                    a{display:inline-block;margin:12px 6px 0;padding:10px 20px;border-radius:10px;background:${palette.webAccentHex};color:${colorHex(palette.onAccent)};text-decoration:none;font-size:14px;}
+                    a.alt{background:${colorHex(palette.cardBg)};color:${colorHex(palette.textPrimary)};border:1px solid ${colorHex(palette.cardStroke)};}
                     </style></head><body>
                     <h2>页面加载失败</h2>
                     <p>$reason（错误码：${error.code}）</p>
@@ -519,6 +547,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         targetSession.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                if (!isPopup) {
+                    isPageLoading = true
+                    lastPageStartAt = System.currentTimeMillis()
+                }
+            }
+
             override fun onProgressChange(session: GeckoSession, progress: Int) {
                 runOnUiThread {
                     val bar = if (isPopup) binding.popupProgressBar else binding.progressBar
@@ -532,6 +567,12 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
+                if (!isPopup) {
+                    isPageLoading = false
+                    if (!hasPaintedCurrentPage && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                        scheduleSurfaceWatchdog("page_stop", 1200L)
+                    }
+                }
                 runOnUiThread {
                     val bar = if (isPopup) binding.popupProgressBar else binding.progressBar
                     bar.visibility = View.GONE
@@ -548,9 +589,10 @@ class MainActivity : AppCompatActivity() {
                 if (isPopup) {
                     closePopupSession()
                 } else {
+                    recordDiag("crash")
                     sessionNeedsRecovery = true
-                    if (isAppInForeground) {
-                        recoverGeckoSession()
+                    if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                        recoverGeckoSession("crash")
                     }
                 }
             }
@@ -559,9 +601,42 @@ class MainActivity : AppCompatActivity() {
                 if (isPopup) {
                     closePopupSession()
                 } else {
+                    recordDiag("kill")
                     sessionNeedsRecovery = true
-                    if (isAppInForeground) {
-                        recoverGeckoSession()
+                    if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                        recoverGeckoSession("kill")
+                    }
+                }
+            }
+
+            override fun onFirstComposite(session: GeckoSession) {
+                if (!isPopup) {
+                    hasPaintedCurrentPage = true
+                    surfaceRecoveryAttempts = 0
+                    surfaceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                    surfaceWatchdogRunnable = null
+                    hideRecoveryOverlay()
+                }
+            }
+
+            override fun onFirstContentfulPaint(session: GeckoSession) {
+                if (!isPopup) {
+                    hasPaintedCurrentPage = true
+                    surfaceRecoveryAttempts = 0
+                    surfaceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                    surfaceWatchdogRunnable = null
+                    hideRecoveryOverlay()
+                }
+            }
+
+            override fun onPaintStatusReset(session: GeckoSession) {
+                if (!isPopup) {
+                    recordDiag("paint_reset")
+                    hasPaintedCurrentPage = false
+                    if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
+                        binding.recoveryOverlay.visibility != View.VISIBLE
+                    ) {
+                        scheduleSurfaceWatchdog("paint_reset", 2800L)
                     }
                 }
             }
@@ -772,9 +847,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun createPopupSession(initialUri: String): GeckoSession {
-        // 若已有旧弹窗先关闭，防止内存泄漏
         closePopupSession()
-        // 注意：onNewSession 返回的新 GeckoSession 严禁提前调用 open(runtime)，由 GeckoView 内部负责绑定 opener 并打开
         val popup = GeckoSession(buildSessionSettings())
         popupSession = popup
         popupCanGoBack = false
@@ -786,38 +859,121 @@ class MainActivity : AppCompatActivity() {
             binding.popupTitle.text = host.ifBlank { "安全验证窗口" }
             binding.popupProgressBar.visibility = View.GONE
             binding.popupContainer.visibility = View.VISIBLE
-            binding.popupGeckoView.setSession(popup)
+            val view = GeckoView(this)
+            view.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            view.coverUntilFirstPaint(AppThemeManager.resolve(this, prefs.themeId).windowBg)
+            binding.popupGeckoContainer.removeAllViews()
+            binding.popupGeckoContainer.addView(view)
+            view.setSession(popup)
+            popupGeckoView = view
         }
         return popup
     }
 
     private fun closePopupSession() {
-        val old = popupSession ?: return
+        val old = popupSession
         popupSession = null
         popupCanGoBack = false
         runOnUiThread {
             binding.popupContainer.visibility = View.GONE
             binding.popupProgressBar.visibility = View.GONE
             try {
-                binding.popupGeckoView.releaseSession()
+                popupGeckoView?.releaseSession()
             } catch (_: Throwable) {
             }
+            popupGeckoView = null
+            binding.popupGeckoContainer.removeAllViews()
             try {
-                old.close()
+                old?.close()
             } catch (_: Throwable) {
             }
             if (::geckoSession.isInitialized && geckoSession.isOpen) {
                 geckoSession.setActive(true)
+                binding.geckoView.requestLayout()
+                ViewCompat.requestApplyInsets(binding.rootContainer)
             }
         }
     }
 
     private var recoverTimestamps = mutableListOf<Long>()
 
-    private fun recoverGeckoSession() {
+    private fun recordDiag(event: String) {
+        val host = try { Uri.parse(currentUrl).host.orEmpty().ifBlank { "-" } } catch (_: Exception) { "-" }
+        val time = SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date())
+        synchronized(diagLogs) {
+            diagLogs.addLast("$time $event open=${::geckoSession.isInitialized && geckoSession.isOpen} painted=$hasPaintedCurrentPage loading=$isPageLoading host=$host")
+            while (diagLogs.size > 16) diagLogs.removeFirst()
+        }
+    }
+
+    private fun buildDiagnosticReport(): String {
+        val version = BuildConfig.VERSION_NAME
+        val snapshot = synchronized(diagLogs) { diagLogs.toList() }
+        return buildString {
+            appendLine("version=$version")
+            appendLine("theme=${prefs.themeId}")
+            appendLine("open=${::geckoSession.isInitialized && geckoSession.isOpen}")
+            appendLine("painted=$hasPaintedCurrentPage")
+            appendLine("loading=$isPageLoading")
+            appendLine("logs:")
+            snapshot.forEach { appendLine(it) }
+        }
+    }
+
+    private fun showRecoveryOverlay(title: String, desc: String) {
+        runOnUiThread {
+            binding.tvRecoveryTitle.text = title
+            binding.tvRecoveryDesc.text = desc
+            binding.recoveryOverlay.visibility = View.VISIBLE
+        }
+    }
+
+    private fun hideRecoveryOverlay() {
+        runOnUiThread { binding.recoveryOverlay.visibility = View.GONE }
+    }
+
+    private fun scheduleSurfaceWatchdog(reason: String, delayMs: Long) {
+        if (!hasStartedInitialLoad) return
+        surfaceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            if (isFinishing || isDestroyed ||
+                !hasStartedInitialLoad ||
+                !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) ||
+                hasPaintedCurrentPage || binding.recoveryOverlay.visibility == View.VISIBLE
+            ) return@Runnable
+            if (isPageLoading && System.currentTimeMillis() - lastPageStartAt < 15_000L) {
+                scheduleSurfaceWatchdog(reason, 2500L)
+                return@Runnable
+            }
+            if (!geckoSession.isOpen || sessionNeedsRecovery) {
+                recoverGeckoSession("watchdog:$reason")
+                return@Runnable
+            }
+            if (surfaceRecoveryAttempts == 0) {
+                surfaceRecoveryAttempts++
+                recordDiag("req_new_surface:$reason")
+                binding.geckoView.requestNewSurface()
+                geckoSession.setActive(true)
+                scheduleSurfaceWatchdog(reason, 3500L)
+            } else {
+                recoverGeckoSession("surface_stuck:$reason")
+            }
+        }
+        surfaceWatchdogRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun recoverGeckoSession(reason: String = "auto") {
         if (isFinishing || isDestroyed || isRecoveringSession) return
-        // 立即复位恢复标记并加防重入锁，防止一次进程回收后连续触发或每次 onResume 死循环重载
+        recordDiag("recover:$reason")
+        surfaceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        surfaceWatchdogRunnable = null
         sessionNeedsRecovery = false
+        hasPaintedCurrentPage = false
+        isPageLoading = false
         isRecoveringSession = true
         mainHandler.post {
             try {
@@ -825,28 +981,28 @@ class MainActivity : AppCompatActivity() {
                 val now = System.currentTimeMillis()
                 recoverTimestamps.removeAll { now - it > 60_000L }
                 if (recoverTimestamps.size >= 3) {
-                    androidx.appcompat.app.AlertDialog.Builder(this)
-                        .setTitle("渲染进程多次异常退出")
-                        .setMessage("已暂停自动恢复以防无限重启，点击重试重新加载 AI Studio。")
-                        .setPositiveButton("重试") { _, _ ->
-                            recoverTimestamps.clear()
-                            recoverGeckoSession()
-                        }
-                        .setNegativeButton("退出") { _, _ -> finish() }
-                        .show()
+                    showRecoveryOverlay(
+                        "渲染进程多次异常退出",
+                        "已暂停自动恢复以防反复闪屏。可点击下方按钮重新恢复或返回 AI Studio 首页。"
+                    )
                     return@post
                 }
                 recoverTimestamps.add(now)
                 val targetUrl = currentUrl.takeIf { isHttpUrl(it) }
                     ?: prefs.lastUrl.takeIf { isAiStudioUrl(it) }
                     ?: AppPrefs.DEFAULT_URL
+                hideRecoveryOverlay()
+                val palette = AppThemeManager.resolve(this, prefs.themeId)
+                binding.geckoView.coverUntilFirstPaint(palette.windowBg)
                 try {
                     binding.geckoView.releaseSession()
                     geckoSession.close()
                 } catch (_: Throwable) {
                 }
                 setupGeckoSession()
+                binding.geckoView.requestNewSurface()
                 loadUrl(targetUrl)
+                Toast.makeText(this, "渲染进程已自动恢复", Toast.LENGTH_SHORT).show()
             } finally {
                 isRecoveringSession = false
             }
@@ -1132,6 +1288,7 @@ class MainActivity : AppCompatActivity() {
             object : ControlSheetDialog.Callbacks {
                 override fun getCurrentUrl(): String = currentUrl
                 override fun getBadgeText(): String = studioBridge.statusSummary
+                override fun getDiagnosticReport(): String = buildDiagnosticReport()
                 override fun canGoBack(): Boolean = canGoBackState
                 override fun onBack() {
                     if (canGoBackState) geckoSession.goBack()
@@ -1203,9 +1360,37 @@ class MainActivity : AppCompatActivity() {
         val palette = AppThemeManager.resolve(this, prefs.themeId)
         AppThemeManager.applyToWindow(this, palette)
         binding.rootContainer.setBackgroundColor(palette.windowBg)
+        // 仅在尚未首帧绘制时盖遮罩；已出帧后切主题只改清屏色，避免 coverUntilFirstPaint 永久盖住已绘制画面
+        if (!hasPaintedCurrentPage) {
+            binding.geckoView.coverUntilFirstPaint(palette.windowBg)
+        } else if (::geckoSession.isInitialized) {
+            try {
+                geckoSession.compositorController.setClearColor(palette.windowBg)
+            } catch (_: Throwable) {
+            }
+        }
         binding.popupHeader.setBackgroundColor(palette.cardBg)
         binding.popupTitle.setTextColor(palette.textPrimary)
         binding.btnClosePopup.setTextColor(palette.accent)
+        binding.recoveryOverlay.setBackgroundColor(palette.windowBg)
+        binding.tvRecoveryTitle.setTextColor(palette.textPrimary)
+        binding.tvRecoveryDesc.setTextColor(palette.textSecondary)
+        binding.btnRecoveryReload.backgroundTintList = null
+        binding.btnRecoveryReload.background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = dpToPx(10f)
+            setColor(palette.accent)
+        }
+        binding.btnRecoveryReload.setTextColor(palette.onAccent)
+        binding.btnRecoveryHome.backgroundTintList = null
+        binding.btnRecoveryHome.background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = dpToPx(10f)
+            setColor(palette.pillBg)
+            setStroke(dpToPx(1f).toInt().coerceAtLeast(1), palette.cardStroke)
+        }
+        binding.btnRecoveryHome.setTextColor(palette.textPrimary)
+        binding.btnRecoveryCopyLog.setTextColor(palette.textSecondary)
         // 同步 GeckoView 原生深浅色偏好（驱动 prefers-color-scheme）与字体缩放因子
         runtimeInstance?.let { runtime ->
             try {
@@ -1353,10 +1538,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun reloadCurrentPage() {
-        geckoSession.reload()
+        if (!geckoSession.isOpen || sessionNeedsRecovery || !hasPaintedCurrentPage) {
+            recoverGeckoSession("manual_refresh")
+        } else {
+            geckoSession.reload()
+        }
     }
 
     fun loadUrl(url: String) {
+        hasStartedInitialLoad = true
+        isPageLoading = true
+        lastPageStartAt = System.currentTimeMillis()
         currentUrl = url
         geckoSession.loadUri(url)
     }
@@ -1380,6 +1572,8 @@ class MainActivity : AppCompatActivity() {
             .replace("\"", "&quot;")
             .replace("'", "&#39;")
     }
+
+    private fun colorHex(color: Int): String = String.format(Locale.ROOT, "#%06X", 0xFFFFFF and color)
 
     private fun describeLoadError(error: WebRequestError): String {
         return when (error.code) {
@@ -1417,22 +1611,41 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        isAppInForeground = true
         if (::geckoSession.isInitialized) {
             if (!geckoSession.isOpen || sessionNeedsRecovery) {
-                recoverGeckoSession()
+                recoverGeckoSession("resume")
             } else {
                 geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
                 geckoSession.setActive(true)
+                sharedRuntime(this).webExtensionController.setTabActive(geckoSession, true)
                 binding.geckoView.requestLayout()
+                if (!hasPaintedCurrentPage && !isPageLoading) {
+                    scheduleSurfaceWatchdog("resume", 1800L)
+                }
             }
         }
         popupSession?.setActive(true)
         updateFabVisibility()
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (::geckoSession.isInitialized && (!geckoSession.isOpen || sessionNeedsRecovery)) {
+            recoverGeckoSession("start")
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus || !::geckoSession.isInitialized) return
+        if (!geckoSession.isOpen || sessionNeedsRecovery) {
+            recoverGeckoSession("focus")
+        } else if (!hasPaintedCurrentPage && !isPageLoading) {
+            scheduleSurfaceWatchdog("focus", 1500L)
+        }
+    }
+
     override fun onPause() {
-        isAppInForeground = false
         val inLoginFlow = currentUrl.contains("accounts.google", ignoreCase = true) || popupSession != null
         if (::geckoSession.isInitialized) {
             if (prefs.keepAliveEnabled || inLoginFlow) {
@@ -1445,12 +1658,29 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (::geckoSession.isInitialized) {
+            val inLoginFlow = currentUrl.contains("accounts.google", ignoreCase = true) || popupSession != null
+            if (prefs.keepAliveEnabled || inLoginFlow) {
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed && geckoSession.isOpen) {
+                        geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+                        geckoSession.setActive(true)
+                    }
+                }
+            }
+        }
+    }
+
     override fun onDestroy() {
         try {
             unregisterReceiver(keepAliveReceiver)
         } catch (_: Exception) {
         }
         fabLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
+        surfaceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        surfaceWatchdogRunnable = null
         controlSheet?.dismiss()
         controlSheet = null
         if (::studioBridge.isInitialized) {

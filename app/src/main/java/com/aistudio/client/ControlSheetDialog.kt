@@ -37,6 +37,7 @@ class ControlSheetDialog(
     interface Callbacks {
         fun getCurrentUrl(): String
         fun getBadgeText(): String
+        fun getDiagnosticReport(): String
         fun canGoBack(): Boolean
         fun onBack()
         fun onRefresh()
@@ -187,6 +188,12 @@ class ControlSheetDialog(
     }
 
     private fun bindStaticListeners(b: DialogControlSheetBinding) {
+        b.tvKernelBadge.setOnLongClickListener {
+            val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("render_diagnostic", callbacks.getDiagnosticReport()))
+            Toast.makeText(activity, "已复制渲染诊断日志", Toast.LENGTH_SHORT).show()
+            true
+        }
         b.btnBack.setOnClickListener {
             if (!callbacks.canGoBack()) {
                 Toast.makeText(activity, "已经是第一页了", Toast.LENGTH_SHORT).show()
