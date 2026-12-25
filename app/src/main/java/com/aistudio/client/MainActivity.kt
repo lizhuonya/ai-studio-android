@@ -62,6 +62,8 @@ class MainActivity : AppCompatActivity() {
     private var popupSession: GeckoSession? = null
     private var popupCanGoBack: Boolean = false
     private var sessionNeedsRecovery: Boolean = false
+    private var isAppInForeground: Boolean = false
+    private var isRecoveringSession: Boolean = false
     private lateinit var studioBridge: StudioBridge
     private lateinit var voiceInputHelper: VoiceInputHelper
 
@@ -308,8 +310,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        val target = resolveInitialUrl(intent)
-        loadUrl(target)
+        // 仅当外部明确传入 AI Studio 深链接（ACTION_VIEW）且与当前页不同时才跳转，
+        // 避免 singleTask 从桌面/通知栏/权限设置页切回前台时误重载刷新当前页面
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data?.toString()?.trim().orEmpty()
+        if (uri.isEmpty() || !isAiStudioUrl(uri)) return
+        if (uri != currentUrl) {
+            loadUrl(uri)
+        }
     }
 
     private fun setupEdgeToEdge() {
@@ -383,7 +391,9 @@ class MainActivity : AppCompatActivity() {
                     }
                     return
                 }
-                currentUrl = url
+                if (isHttpUrl(url)) {
+                    currentUrl = url
+                }
                 if (isAiStudioUrl(url)) {
                     prefs.lastUrl = url
                 }
@@ -455,12 +465,27 @@ class MainActivity : AppCompatActivity() {
                 error: WebRequestError
             ): GeckoResult<String>? {
                 val rawUrl = uri.orEmpty()
-                val escapedUrl = escapeHtml(rawUrl)
-                val retryActionHtml = if (isHttpUrl(rawUrl)) {
-                    """<a href="$escapedUrl">重试当前页</a>"""
-                } else {
-                    ""
+                // 非 http(s) 或无害/取消类错误不强行替换为整页报错，避免闪现「页面加载失败」
+                if (!isHttpUrl(rawUrl)) {
+                    return null
                 }
+                if (error.code == WebRequestError.ERROR_UNKNOWN) {
+                    return null
+                }
+                if (error.code == WebRequestError.ERROR_CONTENT_CRASHED) {
+                    if (isPopup) {
+                        closePopupSession()
+                    } else {
+                        sessionNeedsRecovery = true
+                        if (isAppInForeground) {
+                            recoverGeckoSession()
+                        }
+                    }
+                    return null
+                }
+                val escapedUrl = escapeHtml(rawUrl)
+                val reason = describeLoadError(error)
+                val retryActionHtml = """<a href="$escapedUrl">重试当前页</a>"""
                 val html = """
                     <!doctype html><html><head><meta charset="utf-8"/>
                     <meta name="viewport" content="width=device-width,initial-scale=1"/>
@@ -472,7 +497,7 @@ class MainActivity : AppCompatActivity() {
                     a.alt{background:#1B2230;border:1px solid #2A3342;}
                     </style></head><body>
                     <h2>页面加载失败</h2>
-                    <p>错误码：${error.code}</p>
+                    <p>$reason（错误码：${error.code}）</p>
                     <p>$escapedUrl</p>
                     $retryActionHtml
                     <a class="alt" href="${AppPrefs.DEFAULT_URL}">返回 AI Studio</a>
@@ -517,7 +542,9 @@ class MainActivity : AppCompatActivity() {
                     closePopupSession()
                 } else {
                     sessionNeedsRecovery = true
-                    recoverGeckoSession()
+                    if (isAppInForeground) {
+                        recoverGeckoSession()
+                    }
                 }
             }
 
@@ -526,7 +553,9 @@ class MainActivity : AppCompatActivity() {
                     closePopupSession()
                 } else {
                     sessionNeedsRecovery = true
-                    recoverGeckoSession()
+                    if (isAppInForeground) {
+                        recoverGeckoSession()
+                    }
                 }
             }
 
@@ -779,30 +808,41 @@ class MainActivity : AppCompatActivity() {
     private var recoverTimestamps = mutableListOf<Long>()
 
     private fun recoverGeckoSession() {
+        if (isFinishing || isDestroyed || isRecoveringSession) return
+        // 立即复位恢复标记并加防重入锁，防止一次进程回收后连续触发或每次 onResume 死循环重载
+        sessionNeedsRecovery = false
+        isRecoveringSession = true
         mainHandler.post {
-            if (isFinishing || isDestroyed) return@post
-            val now = System.currentTimeMillis()
-            recoverTimestamps.removeAll { now - it > 60_000L }
-            if (recoverTimestamps.size >= 3) {
-                androidx.appcompat.app.AlertDialog.Builder(this)
-                    .setTitle("渲染进程多次异常退出")
-                    .setMessage("已暂停自动恢复以防无限重启，点击重试重新加载 AI Studio。")
-                    .setPositiveButton("重试") { _, _ ->
-                        recoverTimestamps.clear()
-                        recoverGeckoSession()
-                    }
-                    .setNegativeButton("退出") { _, _ -> finish() }
-                    .show()
-                return@post
-            }
-            recoverTimestamps.add(now)
             try {
-                binding.geckoView.releaseSession()
-                geckoSession.close()
-            } catch (_: Throwable) {
+                if (isFinishing || isDestroyed) return@post
+                val now = System.currentTimeMillis()
+                recoverTimestamps.removeAll { now - it > 60_000L }
+                if (recoverTimestamps.size >= 3) {
+                    androidx.appcompat.app.AlertDialog.Builder(this)
+                        .setTitle("渲染进程多次异常退出")
+                        .setMessage("已暂停自动恢复以防无限重启，点击重试重新加载 AI Studio。")
+                        .setPositiveButton("重试") { _, _ ->
+                            recoverTimestamps.clear()
+                            recoverGeckoSession()
+                        }
+                        .setNegativeButton("退出") { _, _ -> finish() }
+                        .show()
+                    return@post
+                }
+                recoverTimestamps.add(now)
+                val targetUrl = currentUrl.takeIf { isHttpUrl(it) }
+                    ?: prefs.lastUrl.takeIf { isAiStudioUrl(it) }
+                    ?: AppPrefs.DEFAULT_URL
+                try {
+                    binding.geckoView.releaseSession()
+                    geckoSession.close()
+                } catch (_: Throwable) {
+                }
+                setupGeckoSession()
+                loadUrl(targetUrl)
+            } finally {
+                isRecoveringSession = false
             }
-            setupGeckoSession()
-            loadUrl(currentUrl.ifBlank { AppPrefs.DEFAULT_URL })
         }
     }
 
@@ -1191,6 +1231,24 @@ class MainActivity : AppCompatActivity() {
             .replace("'", "&#39;")
     }
 
+    private fun describeLoadError(error: WebRequestError): String {
+        return when (error.code) {
+            WebRequestError.ERROR_OFFLINE -> "当前网络已断开，请检查 Wi-Fi 或移动数据"
+            WebRequestError.ERROR_NET_TIMEOUT -> "连接超时，请检查网络或代理状态"
+            WebRequestError.ERROR_NET_RESET,
+            WebRequestError.ERROR_NET_INTERRUPT -> "连接被中断，请稍后重试"
+            WebRequestError.ERROR_UNKNOWN_HOST -> "无法解析域名，请检查 DNS 或代理"
+            WebRequestError.ERROR_CONNECTION_REFUSED,
+            WebRequestError.ERROR_PROXY_CONNECTION_REFUSED,
+            WebRequestError.ERROR_UNKNOWN_PROXY_HOST -> "连接被拒绝，请检查代理配置"
+            WebRequestError.ERROR_SECURITY_SSL,
+            WebRequestError.ERROR_SECURITY_BAD_CERT,
+            WebRequestError.ERROR_BAD_HSTS_CERT -> "安全证书校验失败，请检查系统时间或网络环境"
+            WebRequestError.ERROR_REDIRECT_LOOP -> "重定向次数过多，请尝试返回首页"
+            else -> "页面加载异常"
+        }
+    }
+
     private fun isHttpUrl(uri: String): Boolean {
         val lower = uri.lowercase(Locale.ROOT)
         return lower.startsWith("http://") || lower.startsWith("https://")
@@ -1209,9 +1267,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        isAppInForeground = true
         if (::geckoSession.isInitialized) {
             if (!geckoSession.isOpen || sessionNeedsRecovery) {
-                sessionNeedsRecovery = false
                 recoverGeckoSession()
             } else {
                 geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
@@ -1224,6 +1282,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        isAppInForeground = false
         val inLoginFlow = currentUrl.contains("accounts.google", ignoreCase = true) || popupSession != null
         if (::geckoSession.isInitialized) {
             if (prefs.keepAliveEnabled || inLoginFlow) {
