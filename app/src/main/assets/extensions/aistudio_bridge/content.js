@@ -106,6 +106,9 @@ sub[data-ais-fake-sub="1"]::after {
   max-width: 100vw !important;
   max-height: 100dvh;
 }
+html.ais-editing-history-turn footer:has(ms-prompt-box),
+html.ais-editing-history-turn ms-prompt-box,
+html.ais-editing-history-turn ms-chat-bottom-overlay,
 html.ais-editing-history-turn ms-prompt-input-wrapper,
 html.ais-editing-history-turn footer:has(ms-prompt-input-wrapper),
 html.ais-editing-history-turn .prompt-input-wrapper-container:has(ms-prompt-input-wrapper),
@@ -113,12 +116,36 @@ html.ais-editing-history-turn .bottom-container:has(ms-prompt-input-wrapper),
 html.ais-editing-history-turn [data-ais-edit-hidden="1"] {
   display: none !important;
 }
-:is(ms-chat-turn, ms-prompt-chunk, ms-text-chunk, ms-chunk-editor, .chat-turn-container, .turn-content) :is(ms-autosize-textarea, textarea):not(ms-prompt-input-wrapper *) {
-  max-height: none !important;
+body:has(ms-chat-turn.is-editing, .chat-turn-container.edit) ms-chat-bottom-overlay {
+  display: none !important;
 }
-:is(ms-chat-turn, ms-prompt-chunk, ms-text-chunk, ms-chunk-editor, .chat-turn-container, .turn-content) textarea:not(ms-prompt-input-wrapper *) {
+ms-chat-bottom-overlay {
+  height: 16px !important;
+}
+ms-chat-bottom-overlay .bottom-overlay {
+  height: inherit !important;
+}
+:is(ms-chat-turn, ms-prompt-chunk, ms-text-chunk, ms-chunk-editor, .chat-turn-container, .turn-content) ms-autosize-textarea:not(ms-prompt-box *):not(ms-prompt-input-wrapper *) {
+  max-height: none !important;
+  height: auto !important;
+  overflow: visible !important;
+}
+:is(ms-chat-turn, ms-prompt-chunk, ms-text-chunk, ms-chunk-editor, .chat-turn-container, .turn-content) ms-autosize-textarea:not(ms-prompt-box *):not(ms-prompt-input-wrapper *)::after {
+  font-family: inherit !important;
+  font-size: inherit !important;
+  line-height: inherit !important;
+  letter-spacing: inherit !important;
+}
+:is(ms-chat-turn, ms-prompt-chunk, ms-text-chunk, ms-chunk-editor, .chat-turn-container, .turn-content) textarea:not(ms-prompt-box *):not(ms-prompt-input-wrapper *) {
+  max-height: none !important;
   overflow-y: auto !important;
   box-sizing: border-box !important;
+}
+ms-chat-turn.is-editing,
+ms-chat-turn.is-editing .virtual-scroll-container,
+.chat-turn-container.edit {
+  content-visibility: visible !important;
+  overflow: visible !important;
 }
 `;
 
@@ -330,7 +357,7 @@ html.ais-editing-history-turn [data-ais-edit-hidden="1"] {
     if (/(on-primary|on-accent|primary-foreground|accent-foreground)/.test(n)) {
       return "onAccent";
     }
-    if (/(button|btn|run-button|stop-button|fab|spinner|progress)/.test(n)) return null;
+    if (/(button|btn|run-button|stop-button|fab|spinner|progress|send-bg|send-fg|send-border|send-disabled)/.test(n)) return null;
     if (/(^--(color-v3-|mat-sys-|gm3-sys-color-|mdc-theme-|sys-color-|color-)?(primary|accent|link|focus-ring)$|brand-primary|theme-accent|caret-color)/.test(n)) {
       return "accent";
     }
@@ -493,15 +520,35 @@ html.ais-editing-history-turn [data-ais-edit-hidden="1"] {
     for (const [name, role] of variables) {
       if (t[role]) declarations.push(`${name}: ${t[role]} !important;`);
     }
-    const runButton = ':is(ms-run-button button, button.run-button, ms-prompt-input-wrapper button.run-button, ms-prompt-input-wrapper button[type="submit"])';
+    const runButton = ':is(ms-run-button button, button.run-button, ms-prompt-box button.ms-button-primary, ms-prompt-input-wrapper button.run-button, ms-prompt-input-wrapper button[type="submit"])';
     const disabled = ':is(:disabled, [disabled], [aria-disabled="true"])';
-    const stopButton = `:is(ms-run-button.stoppable button, ${runButton}:is(.stoppable, [aria-label*="Stop" i], [aria-label*="停止"], :has(mat-progress-spinner), :has(mat-spinner), :has(.stop-icon), :has(svg circle)))`;
+    const stopButton = `:is(ms-run-button.stoppable button, ${runButton}:is(.stoppable, :has(.spin), :has(.material-symbols-outlined.spin), [aria-label*="Stop" i], [aria-label*="停止"], :has(mat-progress-spinner), :has(mat-spinner), :has(.stop-icon), :has(svg circle)))`;
     const progressCircle = ":is(svg circle, mat-progress-spinner circle, mat-spinner circle, .mdc-circular-progress__indeterminate-circle-graphic)";
 
     return `
 :root, html, body, ms-app, app-root, .dark-theme, .light-theme,
-body.dark-theme, body.light-theme {
+body.dark-theme, body.light-theme, ms-prompt-box, .v4-chat {
   ${declarations.join("\n  ")}
+  --color-v3-orchestrator-bubble: ${t.surfaceHigh} !important;
+  --color-v3-button-container: ${t.surfaceHighest} !important;
+  --color-v3-button-container-high: ${t.surfaceHighest} !important;
+  --color-v3-button-container-highest: ${t.accentContainer} !important;
+  --color-v3-button-container-accent: ${t.accentContainer} !important;
+  --color-v3-text-on-button: ${t.textPrimary} !important;
+  --v4-composer-bg-primary: ${t.surfaceHigh} !important;
+  --v4-composer-send-bg: ${t.accent} !important;
+  --v4-composer-send-bg-hover: ${t.accent} !important;
+  --v4-composer-send-bg-active: ${t.accent} !important;
+  --v4-composer-send-fg: ${t.onAccent} !important;
+  --v4-composer-send-disabled-bg: ${t.surfaceHighest} !important;
+  --v4-composer-send-disabled-fg: ${t.textSecondary} !important;
+  --ms-composer-send-bg: ${t.accent} !important;
+  --ms-composer-send-bg-hover: ${t.accent} !important;
+  --ms-composer-send-bg-active: ${t.accent} !important;
+  --ms-composer-send-fg: ${t.onAccent} !important;
+  --ms-composer-send-border: ${t.accent} !important;
+  --ms-composer-send-disabled-bg: ${t.surfaceHighest} !important;
+  --ms-composer-send-disabled-fg: ${t.textSecondary} !important;
   color-scheme: ${t.isLight ? "light" : "dark"} !important;
 }
 ${guarded("html, body, ms-app, app-root, mat-sidenav-container, mat-sidenav-content, .mat-drawer-container, .mat-drawer-content")} {
@@ -518,18 +565,17 @@ ${guarded("mat-sidenav, .mat-drawer, .mat-mdc-menu-panel, .mat-mdc-dialog-surfac
   color: ${t.textPrimary} !important;
   border-color: ${t.border} !important;
 }
-${guarded("ms-prompt-input-wrapper")} {
+${guarded("ms-prompt-box, ms-prompt-input-wrapper")} {
   background-color: ${t.bg} !important;
 }
-:is(ms-prompt-input-wrapper textarea, ms-autosize-textarea textarea,
+:is(ms-prompt-box textarea, ms-prompt-input-wrapper textarea, ms-autosize-textarea textarea,
 .prompt-box textarea, .prompt-input-wrapper textarea, textarea,
-input[type="text"], input[type="search"], input:not([type]))
-:not(:is(pre, code, .hljs, .token, button, [role="button"]) *) {
+input[type="text"], input[type="search"], input:not([type])):not(:is(pre, code, .hljs, .token, button, [role="button"]) *) {
   background-color: transparent !important;
   color: ${t.textPrimary} !important;
   caret-color: ${t.accent} !important;
 }
-:is(ms-prompt-input-wrapper textarea, ms-autosize-textarea textarea) {
+:is(ms-prompt-box textarea, ms-prompt-input-wrapper textarea, ms-autosize-textarea textarea) {
   border-color: transparent !important;
   box-shadow: none !important;
 }
@@ -537,23 +583,21 @@ textarea::placeholder, input::placeholder {
   color: ${t.textSecondary} !important;
   opacity: 0.82 !important;
 }
-${runButton}:where(:not(:disabled):not([disabled]):not([aria-disabled="true"]):not(.stoppable)) {
+${runButton}:where(:not(:disabled):not([disabled]):not([aria-disabled="true"]):not(.stoppable):not(:has(.spin))) {
   background-color: ${t.accent} !important;
   color: ${t.onAccent} !important;
   border-color: ${t.accent} !important;
 }
-${runButton}:where(${disabled}:not(.stoppable)) {
+${runButton}:where(${disabled}:not(.stoppable):not(:has(.spin))) {
   background-color: ${t.surfaceHighest} !important;
   color: ${t.textSecondary} !important;
   border-color: ${t.border} !important;
 }
-${runButton} :is(span, div, .label, .run-button-label, .mdc-button__label, mat-icon) {
+${runButton} :is(span, div, .label, .run-button-label, .mdc-button__label, mat-icon, .material-symbols-outlined):not([class*="ripple"]) {
   color: inherit !important;
   background-color: transparent !important;
-  visibility: visible !important;
-}
-${runButton} :is(.label, .run-button-label, .mdc-button__label, mat-icon) {
   opacity: 1 !important;
+  visibility: visible !important;
 }
 ${runButton} svg {
   color: inherit !important;
@@ -572,6 +616,10 @@ ${stopButton} {
   background-color: ${t.accentContainer} !important;
   color: ${t.textPrimary} !important;
   border-color: ${t.accent} !important;
+}
+${stopButton} .spin {
+  color: ${t.accent} !important;
+  opacity: 1 !important;
 }
 ${stopButton} ${progressCircle} {
   stroke: ${t.accent} !important;
@@ -780,7 +828,7 @@ ${stopButton} ${progressCircle} {
   function ensurePromptButtonsReadable() {
     const t = currentTheme;
     if (!t || !document.body || document.hidden) return;
-    const buttons = document.querySelectorAll("ms-prompt-input-wrapper button, ms-run-button button");
+    const buttons = document.querySelectorAll("ms-prompt-box button, ms-prompt-input-wrapper button, ms-run-button button");
     if (!buttons.length) return;
     const revision = themeRevision;
     const candidates = [t.textPrimary, t.onAccent, "#FFFFFF", "#10131A"];
@@ -972,7 +1020,7 @@ ${stopButton} ${progressCircle} {
     return el?.nodeType === Node.ELEMENT_NODE && el.isConnected &&
       !el.disabled && !el.matches(":disabled") && !el.readOnly &&
       (el.isContentEditable || el.matches('textarea, input[type="text"], input[type="search"], input:not([type]), [contenteditable="true"]')) &&
-      !el.closest("ms-prompt-input-wrapper, .prompt-box, .prompt-input-wrapper, footer") &&
+      !el.closest("ms-prompt-box, .prompt-box-container, ms-prompt-input-wrapper, .prompt-box, .prompt-input-wrapper, footer") &&
       !el.closest('mat-sidenav, .mat-drawer, .cdk-overlay-pane, [role="dialog"], ms-toolbar, ms-header, header, ms-system-instructions, ms-run-settings, ms-right-side-panel') &&
       Boolean(el.closest(`${HISTORY_TURN_SELECTOR}, .chat-session-content, .virtual-scroll-container, main`));
   }
@@ -983,7 +1031,7 @@ ${stopButton} ${progressCircle} {
     activeHistoryEditor = editorEl;
 
     // Measure the composer ancestors before the hiding rules take effect.
-    const wrapper = document.querySelector("ms-prompt-input-wrapper");
+    const wrapper = document.querySelector("ms-prompt-box, ms-prompt-input-wrapper");
     const shells = [];
     let parent = wrapper?.parentElement;
     for (let i = 0; i < 2 && parent; i++, parent = parent.parentElement) {
@@ -1033,37 +1081,44 @@ ${stopButton} ${progressCircle} {
 
   function isHistoryTextarea(el) {
     return el?.nodeType === Node.ELEMENT_NODE && el.tagName === "TEXTAREA" && el.isConnected &&
-      !el.closest("ms-prompt-input-wrapper, .prompt-box, .prompt-input-wrapper, footer") &&
+      !el.closest("ms-prompt-box, .prompt-box-container, ms-prompt-input-wrapper, .prompt-box, .prompt-input-wrapper, footer") &&
       !el.closest('mat-sidenav, .mat-drawer, .cdk-overlay-pane, [role="dialog"], ms-toolbar, ms-header, header, ms-system-instructions, ms-run-settings, ms-right-side-panel') &&
       Boolean(el.closest(`${HISTORY_TURN_SELECTOR}, .chat-session-content, .virtual-scroll-container, main`));
   }
 
   function syncHistoryTextareaHeight(ta) {
-    if (!isHistoryTextarea(ta)) return;
-    if (ta.clientWidth < 20) return;
+    if (!isHistoryTextarea(ta) || ta.clientWidth < 20) return;
     const cs = getComputedStyle(ta);
     if (cs.display === "none" || cs.visibility === "hidden") return;
-    let scroller = ta.parentElement;
-    while (scroller && scroller !== document.documentElement) {
-      const ov = getComputedStyle(scroller).overflowY;
-      if ((ov === "auto" || ov === "scroll") && scroller.scrollHeight > scroller.clientHeight + 4) break;
-      scroller = scroller.parentElement;
-    }
-    const savedScroll = scroller ? scroller.scrollTop : window.scrollY;
-    const borderY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
-    ta.style.setProperty("max-height", "none", "important");
-    ta.style.setProperty("min-height", "0px", "important");
-    ta.style.setProperty("height", "0px", "important");
-    const needed = Math.max(44, Math.ceil(ta.scrollHeight + borderY + 12));
-    ta.style.setProperty("height", `${needed}px`, "important");
-    ta.style.setProperty("min-height", `${needed}px`, "important");
-    ta.style.setProperty("overflow-y", "auto", "important");
     const host = ta.closest("ms-autosize-textarea");
     if (host) {
       host.style.setProperty("max-height", "none", "important");
+      host.style.setProperty("height", "auto", "important");
       host.style.setProperty("overflow", "visible", "important");
+      if (host.getAttribute("data-value") !== ta.value) host.setAttribute("data-value", ta.value);
     }
-    if (scroller && scroller !== document.documentElement) scroller.scrollTop = savedScroll;
+
+    let scroller = ta.parentElement;
+    while (scroller && scroller !== document.documentElement) {
+      const ov = getComputedStyle(scroller).overflowY;
+      if ((ov === "auto" || ov === "scroll") && scroller.scrollHeight > scroller.clientHeight) break;
+      scroller = scroller.parentElement;
+    }
+    const savedScroll = scroller?.scrollTop;
+
+    // 先让 inline-grid 的 ::after 自然撑高，仅在文本仍被裁切时补足高度。
+    if (ta.dataset.aisExpanded === "1") {
+      ta.style.removeProperty("height");
+      ta.style.removeProperty("min-height");
+      delete ta.dataset.aisExpanded;
+    }
+    const overflow = ta.scrollHeight - ta.clientHeight;
+    if (overflow > 2) {
+      const borderY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+      ta.style.setProperty("min-height", `${Math.ceil(ta.scrollHeight + borderY + 8)}px`, "important");
+      ta.dataset.aisExpanded = "1";
+    }
+    if (scroller) scroller.scrollTop = savedScroll;
   }
 
   function scheduleHistoryTextareaSync(ta) {
@@ -1117,7 +1172,7 @@ ${stopButton} ${progressCircle} {
       if (activeHistoryEditor && !activeHistoryEditor.isConnected) scheduleExitHistoryEditMode(220);
       let promptChanged = false;
       for (const record of records) {
-        if (!promptChanged && record.target.closest?.("ms-prompt-input-wrapper, ms-run-button")) {
+        if (!promptChanged && record.target.closest?.("ms-prompt-box, ms-prompt-input-wrapper, ms-run-button")) {
           promptChanged = true;
         }
         for (const node of record.addedNodes) {
@@ -1152,6 +1207,7 @@ ${stopButton} ${progressCircle} {
     if (active?.matches?.("textarea, input[type='text'], input[type='search'], input:not([type]), [contenteditable='true']") &&
         inputUsable(active)) return active;
     for (const selector of [
+      "ms-prompt-box textarea",
       "ms-prompt-input-wrapper textarea",
       "ms-autosize-textarea textarea",
       ".prompt-box textarea",
