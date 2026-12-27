@@ -108,7 +108,6 @@ sub[data-ais-fake-sub="1"]::after {
 }
 html.ais-editing-history-turn footer:has(ms-prompt-box),
 html.ais-editing-history-turn ms-prompt-box,
-html.ais-editing-history-turn ms-chat-bottom-overlay,
 html.ais-editing-history-turn ms-prompt-input-wrapper,
 html.ais-editing-history-turn footer:has(ms-prompt-input-wrapper),
 html.ais-editing-history-turn .prompt-input-wrapper-container:has(ms-prompt-input-wrapper),
@@ -116,14 +115,39 @@ html.ais-editing-history-turn .bottom-container:has(ms-prompt-input-wrapper),
 html.ais-editing-history-turn [data-ais-edit-hidden="1"] {
   display: none !important;
 }
-body:has(ms-chat-turn.is-editing, .chat-turn-container.edit) ms-chat-bottom-overlay {
+ms-chat-bottom-overlay,
+ms-chat-bottom-overlay .bottom-overlay,
+ms-items-scrollbar::before,
+ms-items-scrollbar::after {
   display: none !important;
+  background: none !important;
 }
-ms-chat-bottom-overlay {
-  height: 16px !important;
+ms-chat-turn.is-pinned::after {
+  height: 6px !important;
+  opacity: 0.35 !important;
 }
-ms-chat-bottom-overlay .bottom-overlay {
-  height: inherit !important;
+ms-chat-turn.user-turn,
+ms-chat-turn.user-turn .turn-content,
+ms-chat-turn.user-turn .virtual-scroll-container,
+ms-chat-turn.is-editing,
+ms-chat-turn.is-editing .turn-content,
+ms-chat-turn.is-editing .virtual-scroll-container,
+.chat-turn-container.user .turn-content,
+.chat-turn-container.edit,
+.chat-turn-container.edit .turn-content {
+  content-visibility: visible !important;
+  contain: none !important;
+  overflow: visible !important;
+}
+.chat-turn-container.user {
+  padding-inline-end: 18px !important;
+}
+ms-prompt-chunk.user-prompt {
+  overflow: visible !important;
+}
+ms-chat-turn.is-editing {
+  scroll-margin-top: 28px !important;
+  scroll-margin-bottom: 28px !important;
 }
 :is(ms-chat-turn, ms-prompt-chunk, ms-text-chunk, ms-chunk-editor, .chat-turn-container, .turn-content) ms-autosize-textarea:not(ms-prompt-box *):not(ms-prompt-input-wrapper *) {
   max-height: none !important;
@@ -139,13 +163,6 @@ ms-chat-bottom-overlay .bottom-overlay {
 :is(ms-chat-turn, ms-prompt-chunk, ms-text-chunk, ms-chunk-editor, .chat-turn-container, .turn-content) textarea:not(ms-prompt-box *):not(ms-prompt-input-wrapper *) {
   max-height: none !important;
   overflow-y: auto !important;
-  box-sizing: border-box !important;
-}
-ms-chat-turn.is-editing,
-ms-chat-turn.is-editing .virtual-scroll-container,
-.chat-turn-container.edit {
-  content-visibility: visible !important;
-  overflow: visible !important;
 }
 `;
 
@@ -170,7 +187,10 @@ ms-chat-turn.is-editing .virtual-scroll-container,
   let rasterContext = null;
   let activeHistoryEditor = null;
   let historyEditExitTimer = null;
+  let historyEditScrollFrame = null;
   let historyEditScrollTimer = null;
+  let maxViewportHeight = window.visualViewport?.height ?? window.innerHeight;
+  let historyKeyboardOpen = false;
 
   function send(message) {
     if (!runtime) return Promise.resolve(null);
@@ -736,6 +756,8 @@ ${stopButton} ${progressCircle} {
   }
 
   function planRepair(el, style, writes) {
+    if (el.matches("ms-prompt-chunk, ms-text-chunk, ms-chat-turn") ||
+        el.closest("ms-prompt-chunk.user-prompt")) return;
     if (!currentTheme || repaired.has(el) || isExcluded(el)) return;
     if (style.backgroundImage !== "none") return;
 
@@ -1015,6 +1037,53 @@ ${stopButton} ${progressCircle} {
   }
 
   const HISTORY_TURN_SELECTOR = "ms-chat-turn, ms-prompt-chunk, ms-text-chunk, ms-chunk-editor, .chat-turn-container, .turn-content, .user-prompt-container, .model-prompt-container";
+  const EDITING_TURN_SELECTOR = "ms-chat-turn.is-editing, .chat-turn-container.edit";
+  const COMPOSER_SELECTOR = "ms-prompt-box, ms-prompt-input-wrapper, footer";
+
+  function isSoftKeyboardLikelyOpen() {
+    const vv = window.visualViewport;
+    // adjustResize 下 innerHeight 也会缩小，保留键盘弹起前的可视高度。
+    return (vv?.height ?? window.innerHeight) < maxViewportHeight - 130 ||
+      Boolean(vv && ((window.screen?.height &&
+        vv.height < Math.min(window.innerHeight, window.screen.height) * 0.85) ||
+        window.innerHeight - vv.height > 120));
+  }
+
+  function ensureEditingTurnVisible(targetEl) {
+    if (!targetEl?.isConnected) return;
+    const editingEl = targetEl.closest?.(EDITING_TURN_SELECTOR) || targetEl;
+    const scroller = editingEl.closest?.("ms-autoscroll-container, .chat-view-container");
+    const editingRect = editingEl.getBoundingClientRect();
+    const bounds = scroller?.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const top = vv?.offsetTop ?? 0;
+    const containerTop = Math.max(bounds?.top ?? top, top);
+    const containerBottom = Math.min(bounds?.bottom ?? Infinity, top + (vv?.height ?? window.innerHeight));
+    if (!editingRect.height || containerBottom <= containerTop) return;
+
+    // 吸顶转编辑时优先露出顶角，长文本不能为了显示底部再把顶部推回去。
+    let delta = 0;
+    if (editingRect.top < containerTop + 20) {
+      delta = editingRect.top - (containerTop + 24);
+    } else if (editingRect.bottom > containerBottom - 20) {
+      delta = Math.min(editingRect.bottom - containerBottom + 24, editingRect.top - containerTop - 24);
+    }
+    if (!delta) return;
+    if (scroller) scroller.scrollTop += delta;
+    else editingEl.scrollIntoView({ block: "nearest", behavior: "auto" });
+  }
+
+  function scheduleEditingTurnVisible(targetEl) {
+    if (historyEditScrollFrame !== null) cancelAnimationFrame(historyEditScrollFrame);
+    clearTimeout(historyEditScrollTimer);
+    historyEditScrollFrame = requestAnimationFrame(() => {
+      historyEditScrollFrame = null;
+      historyEditScrollTimer = setTimeout(() => {
+        historyEditScrollTimer = null;
+        ensureEditingTurnVisible(targetEl);
+      }, 80);
+    });
+  }
 
   function isHistoryTurnEditor(el) {
     return el?.nodeType === Node.ELEMENT_NODE && el.isConnected &&
@@ -1029,6 +1098,7 @@ ${stopButton} ${progressCircle} {
     clearTimeout(historyEditExitTimer);
     historyEditExitTimer = null;
     activeHistoryEditor = editorEl;
+    historyKeyboardOpen = isSoftKeyboardLikelyOpen();
 
     // Measure the composer ancestors before the hiding rules take effect.
     const wrapper = document.querySelector("ms-prompt-box, ms-prompt-input-wrapper");
@@ -1044,27 +1114,17 @@ ${stopButton} ${progressCircle} {
     }
     for (const shell of shells) shell.setAttribute("data-ais-edit-hidden", "1");
     document.documentElement.classList.add("ais-editing-history-turn");
-
-    clearTimeout(historyEditScrollTimer);
-    historyEditScrollTimer = setTimeout(() => {
-      historyEditScrollTimer = null;
-      if (activeHistoryEditor !== editorEl || !editorEl.isConnected ||
-          !editorEl.contains(document.activeElement)) return;
-      const rect = editorEl.getBoundingClientRect();
-      const viewport = window.visualViewport;
-      const top = viewport?.offsetTop ?? 0;
-      const bottom = top + (viewport?.height ?? innerHeight);
-      if (rect.top <= top + 16 || rect.bottom >= bottom - 16) {
-        editorEl.scrollIntoView({ block: "center", inline: "nearest", behavior: "auto" });
-      }
-    }, 120);
+    scheduleEditingTurnVisible(editorEl);
   }
 
   function exitHistoryEditMode() {
     clearTimeout(historyEditExitTimer);
+    if (historyEditScrollFrame !== null) cancelAnimationFrame(historyEditScrollFrame);
+    historyEditScrollFrame = null;
     clearTimeout(historyEditScrollTimer);
     historyEditExitTimer = historyEditScrollTimer = null;
     activeHistoryEditor = null;
+    historyKeyboardOpen = false;
     document.documentElement.classList.remove("ais-editing-history-turn");
     for (const shell of document.querySelectorAll('[data-ais-edit-hidden="1"]')) {
       shell.removeAttribute("data-ais-edit-hidden");
@@ -1072,10 +1132,14 @@ ${stopButton} ${progressCircle} {
   }
 
   function scheduleExitHistoryEditMode(delayMs = 280) {
-    if (!activeHistoryEditor || historyEditExitTimer !== null) return;
+    if (!activeHistoryEditor || (historyEditExitTimer !== null && delayMs > 0)) return;
+    clearTimeout(historyEditExitTimer);
     historyEditExitTimer = setTimeout(() => {
       historyEditExitTimer = null;
-      if (!isHistoryTurnEditor(document.activeElement)) exitHistoryEditMode();
+      const focused = document.activeElement;
+      const editing = document.querySelector(EDITING_TURN_SELECTOR);
+      if (editing && isSoftKeyboardLikelyOpen() && !focused?.closest?.(COMPOSER_SELECTOR)) return;
+      if (!editing || !isHistoryTurnEditor(focused)) exitHistoryEditMode();
     }, delayMs);
   }
 
@@ -1114,15 +1178,17 @@ ${stopButton} ${progressCircle} {
     }
     const overflow = ta.scrollHeight - ta.clientHeight;
     if (overflow > 2) {
-      const borderY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
-      ta.style.setProperty("min-height", `${Math.ceil(ta.scrollHeight + borderY + 8)}px`, "important");
+      // scrollHeight 含内边距，按原生盒模型换算为 min-height。
+      const adjustment = cs.boxSizing === "border-box"
+        ? (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)
+        : -((parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0));
+      ta.style.setProperty("min-height", `${Math.ceil(ta.scrollHeight + adjustment + 8)}px`, "important");
       ta.dataset.aisExpanded = "1";
     }
     if (scroller) scroller.scrollTop = savedScroll;
   }
 
   function scheduleHistoryTextareaSync(ta) {
-    if (!isHistoryTextarea(ta)) return;
     syncHistoryTextareaHeight(ta);
     requestAnimationFrame(() => syncHistoryTextareaHeight(ta));
     setTimeout(() => syncHistoryTextareaHeight(ta), 90);
@@ -1131,12 +1197,14 @@ ${stopButton} ${progressCircle} {
 
   function scanHistoryTextareas(root) {
     if (!root || root.nodeType !== Node.ELEMENT_NODE) return;
-    if (root.tagName === "TEXTAREA") {
-      scheduleHistoryTextareaSync(root);
-      return;
+    const list = root.tagName === "TEXTAREA" ? [root] : root.getElementsByTagName("textarea");
+    let first = null;
+    for (const ta of list) {
+      if (!isHistoryTextarea(ta)) continue;
+      first ??= ta;
+      scheduleHistoryTextareaSync(ta);
     }
-    const list = root.getElementsByTagName("textarea");
-    for (let i = 0; i < list.length; i++) scheduleHistoryTextareaSync(list[i]);
+    return first;
   }
 
   function setupHistoryEditFocusGuard() {
@@ -1145,21 +1213,53 @@ ${stopButton} ${progressCircle} {
       if (isHistoryTurnEditor(target)) {
         enterHistoryEditMode(target);
       } else if (activeHistoryEditor) {
-        // Keep the composer hidden while a same-turn action receives its click.
-        const action = target.closest?.('button, [role="button"]');
-        const turn = action?.closest(HISTORY_TURN_SELECTOR);
-        if (turn?.contains(activeHistoryEditor)) scheduleExitHistoryEditMode();
-        else exitHistoryEditMode();
+        if (target.closest?.(COMPOSER_SELECTOR)) exitHistoryEditMode();
+        else scheduleExitHistoryEditMode();
       }
     }, true);
     document.addEventListener("input", ({ target }) => {
       if (isHistoryTextarea(target)) syncHistoryTextareaHeight(target);
     }, true);
     document.addEventListener("focusout", () => scheduleExitHistoryEditMode(280), true);
-    window.visualViewport?.addEventListener("resize", () => {
-      if (activeHistoryEditor && (!activeHistoryEditor.isConnected ||
-          !isHistoryTurnEditor(document.activeElement))) scheduleExitHistoryEditMode(180);
-    });
+    // 铅笔、保存和取消可能只切换 class，点击后检查当前回合即可。
+    document.addEventListener("click", ({ target }) => {
+      const turn = target.closest?.("ms-chat-turn, .chat-turn-container");
+      if (!turn && !activeHistoryEditor) return;
+      const wasEditing = turn?.closest(EDITING_TURN_SELECTOR);
+      requestAnimationFrame(() => {
+        if (activeHistoryEditor && !activeHistoryEditor.contains(target)) scheduleExitHistoryEditMode(0);
+        if (!turn?.isConnected || wasEditing) return;
+        const editing = turn.closest(EDITING_TURN_SELECTOR) || turn.querySelector(EDITING_TURN_SELECTOR);
+        if (editing) scheduleEditingTurnVisible(editing);
+      });
+    }, true);
+
+    let viewportWidth = window.innerWidth;
+    function onViewportResize() {
+      const height = window.visualViewport?.height ?? window.innerHeight;
+      // 横竖屏切换或分屏改变宽度时，重新建立高度基准。
+      if (window.innerWidth !== viewportWidth) {
+        viewportWidth = window.innerWidth;
+        maxViewportHeight = height;
+      } else {
+        maxViewportHeight = Math.max(maxViewportHeight, height);
+      }
+      const keyboardOpen = isSoftKeyboardLikelyOpen();
+      const focused = document.activeElement;
+      if (!activeHistoryEditor) {
+        if (keyboardOpen && isHistoryTurnEditor(focused)) enterHistoryEditMode(focused);
+        return;
+      }
+      // Android 收起键盘后，历史输入框仍可能保留焦点。
+      if (historyKeyboardOpen && !keyboardOpen) {
+        exitHistoryEditMode();
+        return;
+      }
+      historyKeyboardOpen = keyboardOpen;
+      if (!activeHistoryEditor.isConnected || !isHistoryTurnEditor(focused)) scheduleExitHistoryEditMode(180);
+    }
+    window.visualViewport?.addEventListener("resize", onViewportResize);
+    window.addEventListener("resize", onViewportResize);
     if (isHistoryTurnEditor(document.activeElement)) enterHistoryEditMode(document.activeElement);
     scanHistoryTextareas(document.body);
   }
@@ -1169,8 +1269,9 @@ ${stopButton} ${progressCircle} {
     observedBody = document.body;
     domObserver?.disconnect();
     domObserver = new MutationObserver((records) => {
-      if (activeHistoryEditor && !activeHistoryEditor.isConnected) scheduleExitHistoryEditMode(220);
+      if (activeHistoryEditor && !activeHistoryEditor.isConnected) scheduleExitHistoryEditMode(0);
       let promptChanged = false;
+      let editingTarget = null;
       for (const record of records) {
         if (!promptChanged && record.target.closest?.("ms-prompt-box, ms-prompt-input-wrapper, ms-run-button")) {
           promptChanged = true;
@@ -1178,13 +1279,18 @@ ${stopButton} ${progressCircle} {
         for (const node of record.addedNodes) {
           if (node.nodeType === Node.ELEMENT_NODE) {
             fixFakeSubscripts(node);
-            scanHistoryTextareas(node);
+            const textarea = scanHistoryTextareas(node);
+            if (!editingTarget) {
+              editingTarget = node.matches(EDITING_TURN_SELECTOR) ? node :
+                (node.childElementCount && node.querySelector(EDITING_TURN_SELECTOR)) || textarea;
+            }
             if (!document.hidden && pendingNodes.size < MAX_PENDING) {
               collectNode(node);
             }
           }
         }
       }
+      if (editingTarget) scheduleEditingTurnVisible(editingTarget);
       if (!document.hidden && (promptChanged || pendingNodes.size || document.styleSheets.length !== lastSheetCount)) {
         queueIncrementalScan();
       }

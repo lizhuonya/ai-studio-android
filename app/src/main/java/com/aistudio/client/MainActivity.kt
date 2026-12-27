@@ -72,6 +72,7 @@ class MainActivity : AppCompatActivity() {
     private var lastPageStartAt: Long = 0L
     private var surfaceRecoveryAttempts: Int = 0
     private var surfaceWatchdogRunnable: Runnable? = null
+    private var renderCurtainTimeoutRunnable: Runnable? = null
     private val diagLogs = ArrayDeque<String>()
     private lateinit var studioBridge: StudioBridge
     private lateinit var voiceInputHelper: VoiceInputHelper
@@ -588,7 +589,8 @@ class MainActivity : AppCompatActivity() {
             override fun onCrash(session: GeckoSession) {
                 if (isPopup) {
                     closePopupSession()
-                } else {
+                } else if (session === geckoSession) {
+                    showRenderCurtain("crash", 4500L)
                     recordDiag("crash")
                     sessionNeedsRecovery = true
                     if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
@@ -600,7 +602,8 @@ class MainActivity : AppCompatActivity() {
             override fun onKill(session: GeckoSession) {
                 if (isPopup) {
                     closePopupSession()
-                } else {
+                } else if (session === geckoSession) {
+                    showRenderCurtain("kill", 4500L)
                     recordDiag("kill")
                     sessionNeedsRecovery = true
                     if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
@@ -610,27 +613,30 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onFirstComposite(session: GeckoSession) {
-                if (!isPopup) {
+                if (!isPopup && session === geckoSession) {
                     hasPaintedCurrentPage = true
                     surfaceRecoveryAttempts = 0
                     surfaceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
                     surfaceWatchdogRunnable = null
+                    hideRenderCurtain()
                     hideRecoveryOverlay()
                 }
             }
 
             override fun onFirstContentfulPaint(session: GeckoSession) {
-                if (!isPopup) {
+                if (!isPopup && session === geckoSession) {
                     hasPaintedCurrentPage = true
                     surfaceRecoveryAttempts = 0
                     surfaceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
                     surfaceWatchdogRunnable = null
+                    hideRenderCurtain()
                     hideRecoveryOverlay()
                 }
             }
 
             override fun onPaintStatusReset(session: GeckoSession) {
-                if (!isPopup) {
+                if (!isPopup && session === geckoSession) {
+                    if (hasStartedInitialLoad) showRenderCurtain("paint_reset", 3500L)
                     recordDiag("paint_reset")
                     hasPaintedCurrentPage = false
                     if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
@@ -890,7 +896,9 @@ class MainActivity : AppCompatActivity() {
                 old?.close()
             } catch (_: Throwable) {
             }
-            if (::geckoSession.isInitialized && geckoSession.isOpen) {
+            if (::geckoSession.isInitialized && geckoSession.isOpen &&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+            ) {
                 geckoSession.setActive(true)
                 binding.geckoView.requestLayout()
                 ViewCompat.requestApplyInsets(binding.rootContainer)
@@ -923,11 +931,49 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showRenderCurtain(reason: String, autoHideMs: Long = 3500L) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            renderCurtainTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            val palette = AppThemeManager.resolve(this, prefs.themeId)
+            val curtain = binding.renderCurtain
+            curtain.animate().cancel()
+            curtain.setBackgroundColor(palette.windowBg)
+            curtain.alpha = 1f
+            curtain.visibility = View.VISIBLE
+
+            val timeout = Runnable {
+                hideRenderCurtain()
+                if (!hasPaintedCurrentPage) {
+                    scheduleSurfaceWatchdog("curtain_timeout:$reason", 0L)
+                }
+            }
+            renderCurtainTimeoutRunnable = timeout
+            mainHandler.postDelayed(timeout, autoHideMs)
+        }
+    }
+
+    private fun hideRenderCurtain() {
+        runOnUiThread {
+            // 首次合成和首次内容绘制可能紧接着到达，只启动一次淡出。
+            val timeout = renderCurtainTimeoutRunnable ?: return@runOnUiThread
+            mainHandler.removeCallbacks(timeout)
+            renderCurtainTimeoutRunnable = null
+            val curtain = binding.renderCurtain
+            if (curtain.visibility != View.VISIBLE) return@runOnUiThread
+            curtain.animate().alpha(0f).setDuration(120L).withEndAction {
+                curtain.visibility = View.GONE
+                curtain.alpha = 1f
+            }.start()
+        }
+    }
+
     private fun showRecoveryOverlay(title: String, desc: String) {
         runOnUiThread {
             binding.tvRecoveryTitle.text = title
             binding.tvRecoveryDesc.text = desc
             binding.recoveryOverlay.visibility = View.VISIBLE
+            hideRenderCurtain()
         }
     }
 
@@ -955,6 +1001,7 @@ class MainActivity : AppCompatActivity() {
             if (surfaceRecoveryAttempts == 0) {
                 surfaceRecoveryAttempts++
                 recordDiag("req_new_surface:$reason")
+                showRenderCurtain("watchdog:$reason")
                 binding.geckoView.requestNewSurface()
                 geckoSession.setActive(true)
                 scheduleSurfaceWatchdog(reason, 3500L)
@@ -968,6 +1015,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun recoverGeckoSession(reason: String = "auto") {
         if (isFinishing || isDestroyed || isRecoveringSession) return
+        showRenderCurtain("recover:$reason", 4500L)
         recordDiag("recover:$reason")
         surfaceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         surfaceWatchdogRunnable = null
@@ -978,6 +1026,11 @@ class MainActivity : AppCompatActivity() {
         mainHandler.post {
             try {
                 if (isFinishing || isDestroyed) return@post
+                // 等待重建期间可能已切到后台，留到 onStart 再绑定新会话。
+                if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                    sessionNeedsRecovery = true
+                    return@post
+                }
                 val now = System.currentTimeMillis()
                 recoverTimestamps.removeAll { now - it > 60_000L }
                 if (recoverTimestamps.size >= 3) {
@@ -1000,7 +1053,6 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Throwable) {
                 }
                 setupGeckoSession()
-                binding.geckoView.requestNewSurface()
                 loadUrl(targetUrl)
                 Toast.makeText(this, "渲染进程已自动恢复", Toast.LENGTH_SHORT).show()
             } finally {
@@ -1360,6 +1412,7 @@ class MainActivity : AppCompatActivity() {
         val palette = AppThemeManager.resolve(this, prefs.themeId)
         AppThemeManager.applyToWindow(this, palette)
         binding.rootContainer.setBackgroundColor(palette.windowBg)
+        binding.renderCurtain.setBackgroundColor(palette.windowBg)
         // 仅在尚未首帧绘制时盖遮罩；已出帧后切主题只改清屏色，避免 coverUntilFirstPaint 永久盖住已绘制画面
         if (!hasPaintedCurrentPage) {
             binding.geckoView.coverUntilFirstPaint(palette.windowBg)
@@ -1630,8 +1683,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (::geckoSession.isInitialized && (!geckoSession.isOpen || sessionNeedsRecovery)) {
+        if (!::geckoSession.isInitialized) return
+        if (!geckoSession.isOpen || sessionNeedsRecovery) {
             recoverGeckoSession("start")
+        } else {
+            geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+            geckoSession.setActive(true)
         }
     }
 
@@ -1660,16 +1717,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (::geckoSession.isInitialized) {
-            val inLoginFlow = currentUrl.contains("accounts.google", ignoreCase = true) || popupSession != null
-            if (prefs.keepAliveEnabled || inLoginFlow) {
-                mainHandler.post {
-                    if (!isFinishing && !isDestroyed && geckoSession.isOpen) {
-                        geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
-                        geckoSession.setActive(true)
-                    }
-                }
-            }
+        // Surface 销毁后只维持进程优先级，等回到前台再恢复合成。
+        if (::geckoSession.isInitialized && geckoSession.isOpen) {
+            geckoSession.setPriorityHint(GeckoSession.PRIORITY_HIGH)
         }
     }
 
@@ -1681,6 +1731,9 @@ class MainActivity : AppCompatActivity() {
         fabLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
         surfaceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         surfaceWatchdogRunnable = null
+        renderCurtainTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        renderCurtainTimeoutRunnable = null
+        binding.renderCurtain.animate().cancel()
         controlSheet?.dismiss()
         controlSheet = null
         if (::studioBridge.isInitialized) {
@@ -1739,6 +1792,7 @@ class MainActivity : AppCompatActivity() {
                 val theme = AppThemeManager.resolve(appContext, prefs.themeId)
                 val settings = GeckoRuntimeSettings.Builder()
                     .javaScriptEnabled(true)
+                    .glMsaaLevel(0)
                     .preferredColorScheme(if (theme.isLight) GeckoRuntimeSettings.COLOR_SCHEME_LIGHT else GeckoRuntimeSettings.COLOR_SCHEME_DARK)
                     .locales(arrayOf("zh-CN", "zh", "en-US"))
                     .automaticFontSizeAdjustment(false)

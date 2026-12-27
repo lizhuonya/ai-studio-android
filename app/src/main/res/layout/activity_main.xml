@@ -11,6 +11,16 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <View
+        android:id="@+id/renderCurtain"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/bg_dark"
+        android:clickable="false"
+        android:elevation="4dp"
+        android:focusable="false"
+        android:visibility="gone" />
+
     <!-- 顶部极细加载进度条（加载完成自动隐藏） -->
     <ProgressBar
         android:id="@+id/progressBar"
